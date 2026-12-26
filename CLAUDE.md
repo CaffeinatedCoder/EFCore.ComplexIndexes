@@ -409,7 +409,7 @@ Without these, two same-named declarations scaffolded fine and failed at apply t
 
 "Target model only" means the model being built, never a stored one, and the target is not always
 the former. EF Core diffs both ways: the snapshot is the source of Up and the *target* of Down, and
-`migrations remove` compares two stored models. Until 5.6.1 every such check ran on whatever stood
+`migrations remove` compares two stored models. Until 5.7.0 every such check ran on whatever stood
 as the target, so the migration that corrected a refused model passed Up and threw on Down, with
 the refusal whose advice had just been followed (#220). `CustomMigrationsModelDiffer.IsStoredModel`
 decides: a model whose entity types are all property bags is a snapshot (the shape
@@ -609,9 +609,14 @@ single-quoted literal* is a placeholder, there is no `{{` escape (`'{{1,2},{3,4}
 literal), and an unresolvable placeholder throws. The resolved filter is what the descriptor
 carries on both sides of the diff, so placeholder filters never churn and need no runtime wiring.
 `ResolveProperty` (core, shared by every path walk) also unwraps one member of a converter-mapped
-value object — `Email.Value` resolves to the `Email` column only when the property has a converter
-and the member's type equals the converter's provider type; without that check `CreatedAt.Year`
-would silently index the whole column. A model snapshot has neither the value object nor the
+value object — `Email.Value` resolves to the `Email` column only when the property has a converter,
+the member's type equals the converter's provider type, and the member is the one the converter's
+expression reads (`e => e.Value`, under the conversions the compiler adds). Without the type check
+`CreatedAt.Year` would silently index the whole column. The type alone was the rule until 5.7.0, and
+any second member of that type passed: `Email.Domain` became the column `Email`, and a unique index
+declared per domain was built per address (#215). A member the converter does not store throws in
+`FindConvertedMember`, naming the stored one, and so does any member under a converter that computes
+what it stores, where the property itself (`x => x.Email`) is the way to the column. A model snapshot has neither the value object nor the
 converter: it persists the property as its provider type (`string`) on a property-bag type, so the
 member check has nothing to check against. On a property-bag type, for an indexer property without
 a converter, the resolver therefore accepts the persisted scalar — the path was validated against

@@ -22,7 +22,7 @@ the work, and close it from the PR (`Closes #n`).
 - **PRs** carry their issue's labels and milestone, open with `Closes #n`, and describe the
   problem, the change and how it was verified (`.github/PULL_REQUEST_TEMPLATE.md`).
   `pr-hygiene.yml` fails a PR with no type label, a bug with no severity, or no closing reference
-- **Epics:** a release is an `epic` issue with a milestone of the same version (`5.6.1`). Its work
+- **Epics:** a release is an `epic` issue with a milestone of the same version (`5.7.0`). Its work
   is attached as native sub-issues and carries the same milestone. A theme that spans releases is
   an `epic` without a milestone; a finding it produces belongs to the release epic it ships in
 - **Roadmap:** the pinned `roadmap` issue (#35) holds every epic as a sub-issue; `ROADMAP.md` keeps

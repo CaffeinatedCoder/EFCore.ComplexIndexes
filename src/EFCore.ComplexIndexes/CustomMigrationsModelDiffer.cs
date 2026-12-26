@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using System.Reflection;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
@@ -93,7 +94,7 @@ public class CustomMigrationsModelDiffer(
     /// What a differ refuses of a model it refuses of the one being built, so that the declaration
     /// can be changed. EF Core hands it a stored model on either side: the snapshot is the source of
     /// Up and the <em>target</em> of Down (<c>MigrationsScaffolder.ScaffoldMigration</c>), and
-    /// <c>migrations remove</c> compares two stored models. Until 5.6.1 every "target only" check ran
+    /// <c>migrations remove</c> compares two stored models. Until 5.7.0 every "target only" check ran
     /// on whatever stood as the target, so a project whose snapshot held something a later version
     /// refuses could not scaffold the migration that takes it out: Up passed and Down threw the
     /// refusal whose advice had just been followed (#220).
@@ -2115,10 +2116,14 @@ public class CustomMigrationsModelDiffer(
     /// <remarks>
     /// A path may also end one step <em>past</em> a scalar property, at a member of its CLR type:
     /// <c>Email.Value</c> where <c>Email</c> is a value object mapped through a value converter.
-    /// The member unwraps to the property when the property has a converter and the member's type
-    /// is the converter's provider type — the column holds exactly that member. Without the type
+    /// The member unwraps to the property when it is the one the converter stores: the converter's
+    /// expression reads that member and nothing else (<c>e =&gt; e.Value</c>), and the member has
+    /// the converter's provider type — the column holds exactly that member. Without the type
     /// check, <c>CreatedAt.Year</c> would resolve to the whole column and index something other
-    /// than what was written. A model snapshot cannot be checked that way: it persists the
+    /// than what was written. The type alone is not enough: until 5.7.0 a second member of that
+    /// type, <c>Email.Domain</c> beside <c>Email.Value</c>, resolved to the column as well, and a
+    /// unique index declared per domain was built per address without an error (#215). Such a
+    /// path is refused here, by name. A model snapshot cannot be checked that way: it persists the
     /// property as its provider type on a property-bag type and drops the converter, so there the
     /// path — already validated against the configured model when it was scaffolded — unwraps to
     /// the persisted scalar unconditionally.
@@ -2172,9 +2177,51 @@ public class CustomMigrationsModelDiffer(
         if (memberType is null)
             return null;
 
-        return Unwrap(memberType) == Unwrap(converter.ProviderClrType) ? property : null;
+        if (Unwrap(memberType) != Unwrap(converter.ProviderClrType))
+            return null;
+
+        var stored = StoredMember(converter.ConvertToProviderExpression);
+        if (stored == memberName)
+            return property;
+
+        var path = $"'{propertyName}.{memberName}' on '{typeBase.DisplayName()}'";
+
+        throw new InvalidOperationException(stored is not null
+            ? $"The path {path} reads '{memberName}' of '{propertyName}', but the value converter of '{propertyName}' stores "
+            + $"'{stored}': the column holds '{propertyName}.{stored}'. An index, filter or constraint over '{memberName}' would be "
+            + $"built over that whole column instead, without an error. Use '{propertyName}.{stored}' for what the column "
+            + $"holds, or write the expression over the column yourself in the raw-SQL overload."
+            : $"The path {path} reads '{memberName}' of '{propertyName}', whose value converter computes what it stores "
+            + $"({converter.ConvertToProviderExpression}), so no member of {property.ClrType.Name} is known to be what the column "
+            + $"holds. Name the property itself (x => x.{propertyName}) to index the column, or write the expression over the "
+            + "column yourself in the raw-SQL overload.");
 
         static Type Unwrap(Type type) => Nullable.GetUnderlyingType(type) ?? type;
+    }
+
+    // The member a converter stores, when its expression is that member's access on its parameter
+    // and nothing else, under the conversions the compiler adds (to a nullable, to object); null
+    // for a converter that computes what it stores.
+    private static string? StoredMember(LambdaExpression toProvider)
+    {
+        var body = Unconverted(toProvider.Body);
+
+        return body is MemberExpression { Expression: { } target } access
+            && Unconverted(target) == toProvider.Parameters[0]
+                   ? access.Member.Name
+                   : null;
+
+        static Expression Unconverted(Expression node)
+        {
+            while (node is UnaryExpression
+                           {
+                               NodeType: ExpressionType.Convert or ExpressionType.ConvertChecked,
+                               Method: null
+                           } convert)
+                node = convert.Operand;
+
+            return node;
+        }
     }
 
     internal sealed record IndexDescriptor(

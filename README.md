@@ -195,9 +195,9 @@ declaration throws.
 #### Value objects stored through a converter
 
 The lambda can also reach through a value converter. Say a value object is stored in one column, with
-`HasConversion(e => e.Value, v => new(v))`. Then `x => x.Email.Value` is that column, as long as the
-type of `Value` is the converter's provider type. `x => x.CreatedAt.Year` doesn't resolve to a
-column, and `migrations add` fails on it.
+`HasConversion(e => e.Value, v => new(v))`. Then `x => x.Email.Value` is that column, because `Value`
+is the member the converter stores. Any other member fails at `migrations add`: `x => x.Email.Domain`
+is not what the column holds, and neither is `x => x.CreatedAt.Year`.
 
 #### Index names
 
