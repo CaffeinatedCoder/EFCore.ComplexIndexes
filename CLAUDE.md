@@ -636,7 +636,12 @@ predicate subset is boolean structure over the expression translator's operands,
 deliberate refusals: enums, because the stored form depends on a value conversion the translator
 cannot see (`Status == Status.Active` would compare `text` against `0` and fail at apply), and
 literals without a portable SQL spelling (`DateTime`, `Guid`), which `IFormattable` used to render
-as bare text. Both throw at the declaration.
+as bare text. Both throw at the declaration. So does a cast between numeric types that C# does not
+apply by itself (`NpgsqlLinqIndexTranslator.ImplicitNumericConversions` lists the ones it does):
+until 5.7.0 the translator dropped every `Convert`, and `(int)x.Amount == 2` was stored as
+`"Amount" = 2`, true of 2.4 in C# and false of it in the database (#217). The node's types decide,
+not whether it has a method, since decimal's conversions are operator methods. On a captured value
+the cast is applied before the literal is written, where it used to be dropped as well.
 
 `NULLS FIRST/LAST` (`DbOrder.NullsFirst/NullsLast`, `ExpressionIndexBuilder.NullsFirst()/NullsLast()`)
 rides on the parts as `NullSort`. EF's native `CreateIndexOperation` has no slot for it, so any

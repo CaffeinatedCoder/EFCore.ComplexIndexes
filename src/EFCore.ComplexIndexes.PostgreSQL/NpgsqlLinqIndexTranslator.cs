@@ -15,6 +15,8 @@ namespace EFCore.ComplexIndexes.PostgreSQL;
 /// <c>Trim</c>/<c>TrimStart</c>/<c>TrimEnd</c> (parameterless), <c>Substring</c>, <c>Replace</c>,
 /// <c>string.Length</c>, string concatenation (<c>+</c>), null coalescing (<c>??</c>), and
 /// constants (captured variables are evaluated and inlined as literals, numbers invariant-culture).
+/// The conversions the compiler adds are left out; a cast between numeric types that can change the
+/// value is refused on a property and applied to a captured value.
 /// Anything else throws <see cref="NotSupportedException"/> at declaration time — fall back to the
 /// raw-SQL <c>HasExpressionIndex(string)</c> overload for the rest.
 /// </remarks>
@@ -100,6 +102,61 @@ internal static class NpgsqlLinqIndexTranslator
         typeof(int), typeof(long), typeof(short), typeof(byte), typeof(sbyte),
         typeof(uint), typeof(ulong), typeof(ushort), typeof(decimal), typeof(double), typeof(float),
     };
+
+    /// <summary>
+    /// The numeric types, each with the types C# converts it to without a cast. A conversion between
+    /// two of them that is not listed is one somebody wrote, and it can change the value.
+    /// </summary>
+    internal static readonly IReadOnlyDictionary<Type, IReadOnlySet<Type>> ImplicitNumericConversions = new Dictionary<Type, IReadOnlySet<Type>>
+    {
+        [typeof(sbyte)]   = Set(typeof(short), typeof(int), typeof(long), typeof(float), typeof(double), typeof(decimal)),
+        [typeof(byte)]    = Set(typeof(short), typeof(ushort), typeof(int), typeof(uint), typeof(long), typeof(ulong), typeof(float), typeof(double), typeof(decimal)),
+        [typeof(short)]   = Set(typeof(int), typeof(long), typeof(float), typeof(double), typeof(decimal)),
+        [typeof(ushort)]  = Set(typeof(int), typeof(uint), typeof(long), typeof(ulong), typeof(float), typeof(double), typeof(decimal)),
+        [typeof(int)]     = Set(typeof(long), typeof(float), typeof(double), typeof(decimal)),
+        [typeof(uint)]    = Set(typeof(long), typeof(ulong), typeof(float), typeof(double), typeof(decimal)),
+        [typeof(long)]    = Set(typeof(float), typeof(double), typeof(decimal)),
+        [typeof(ulong)]   = Set(typeof(float), typeof(double), typeof(decimal)),
+        [typeof(char)]    = Set(typeof(ushort), typeof(int), typeof(uint), typeof(long), typeof(ulong), typeof(float), typeof(double), typeof(decimal)),
+        [typeof(float)]   = Set(typeof(double)),
+        [typeof(double)]  = Set(),
+        [typeof(decimal)] = Set(),
+    };
+
+    private static IReadOnlySet<Type> Set(params Type[] types) => new HashSet<Type>(types);
+
+    // A cast between two numeric types that C# does not apply by itself: (int)x.Amount, (float)x.Rate.
+    // The conversions the compiler adds are not among them: to a nullable, to object, to a wider
+    // number for a comparison. Decimal's conversions are operator methods, so the node's types are
+    // read and not whether it has a method.
+    private static bool ChangesANumber(UnaryExpression convert)
+    {
+        var from = Nullable.GetUnderlyingType(convert.Operand.Type) ?? convert.Operand.Type;
+        var to   = Nullable.GetUnderlyingType(convert.Type) ?? convert.Type;
+
+        return from != to
+            && ImplicitNumericConversions.TryGetValue(from, out var widenings)
+            && ImplicitNumericConversions.ContainsKey(to)
+            && !widenings.Contains(to);
+    }
+
+    // Until 5.7.0 every conversion was left out, so (int)x.Amount == 2 was stored as "Amount" = 2:
+    // true of 2.4 in C# and false of it in the database, and the row was outside the index without
+    // an error (#217). A value that does not read the entity is converted here, as C# converts it.
+    private static string VisitNumericCast(UnaryExpression convert, ParameterExpression root)
+    {
+        if (!DependsOnParameter(convert, root))
+            return Literal(Evaluate(convert));
+
+        var from = Nullable.GetUnderlyingType(convert.Operand.Type) ?? convert.Operand.Type;
+        var to   = Nullable.GetUnderlyingType(convert.Type) ?? convert.Type;
+
+        throw new NotSupportedException(
+            $"The expression '{convert}' converts {from.Name} to {to.Name} in a typed index expression or filter, which can change the "
+          + "value. C# compares the converted number, and the index would compare the column as it is stored, so it would hold "
+          + "other rows than the lambda says. Compare the column without the cast, or write the conversion in raw SQL with the "
+          + "string overload.");
+    }
 
     private static MethodInfo StringMethod(string name, params Type[] parameters)
         => typeof(string).GetMethod(name, parameters)
@@ -472,7 +529,7 @@ internal static class NpgsqlLinqIndexTranslator
         switch (node)
         {
             case UnaryExpression { NodeType: ExpressionType.Convert } convert:
-                return Visit(convert.Operand, root);
+                return ChangesANumber(convert) ? VisitNumericCast(convert, root) : Visit(convert.Operand, root);
 
             case MemberExpression { Expression: { } target } member
                 when DependsOnParameter(target, root) && TryGetValueMember(member, out var render):
@@ -515,8 +572,9 @@ internal static class NpgsqlLinqIndexTranslator
         if (!DependsOnParameter(node, root))
             return "''";
 
+        // Down to the operand, but not through a cast that changes a number: Visit refuses that one.
         var stripped = node;
-        while (stripped is UnaryExpression { NodeType: ExpressionType.Convert } convert)
+        while (stripped is UnaryExpression { NodeType: ExpressionType.Convert } convert && !ChangesANumber(convert))
             stripped = convert.Operand;
 
         var operand = Visit(stripped, root);
