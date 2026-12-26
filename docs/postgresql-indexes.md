@@ -138,6 +138,26 @@ a PascalCase one, write the quotes yourself. A C# raw string literal keeps that 
 builder.HasExpressionIndex(""" lower("Email") """.Trim());
 ```
 
+### Rename a column the SQL names
+
+```csharp
+builder.Property(x => x.Email).HasColumnName("Mail");          // was "Email"
+builder.HasExpressionIndex(""" lower("Email") """.Trim());     // still names "Email"
+```
+
+The package does not rewrite SQL you wrote as a string. If you rename a column and leave the string
+as it is, `migrations add` writes only the rename, and the migration runs without an error.
+PostgreSQL renames the column inside the existing index, so that database keeps working. Your model
+still names the old column, though, and a database you build from it later fails when the index is
+created (42703).
+
+Change the string in the same change as the rename. The migration then drops the index and creates
+it again, since the package compares SQL as you wrote it. A `filter:` you write as a string behaves
+the same way.
+
+To have the package follow the column instead, name the property: a
+[typed lambda](#typed-linq-expression-indexes) does, and so does a `{Email}` placeholder in a filter.
+
 ## Typed (LINQ) expression indexes
 
 > Needs [`UseNpgsqlComplexIndexes()`](../README.md#runtime-wiring--the-two-features-that-need-it), like
