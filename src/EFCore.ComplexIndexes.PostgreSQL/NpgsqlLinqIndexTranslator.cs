@@ -13,7 +13,8 @@ namespace EFCore.ComplexIndexes.PostgreSQL;
 /// <remarks>
 /// Supported: property paths (incl. complex/JSON members), <c>ToLower</c>/<c>ToUpper</c>,
 /// <c>Trim</c>/<c>TrimStart</c>/<c>TrimEnd</c> (parameterless), <c>Substring</c>, <c>Replace</c>,
-/// <c>string.Length</c>, string concatenation (<c>+</c>), null coalescing (<c>??</c>), and
+/// <c>string.Length</c>, string concatenation (<c>+</c>), null coalescing (<c>??</c>, a chain as
+/// one <c>coalesce</c> that ends at the first operand that cannot be null), and
 /// constants (captured variables are evaluated and inlined as literals, numbers invariant-culture).
 /// The conversions the compiler adds are left out; a cast between numeric types that can change the
 /// value is refused on a property and applied to a captured value.
@@ -400,8 +401,8 @@ internal static class NpgsqlLinqIndexTranslator
     // The test for an operand being null (or not), written over the columns it is null through, or
     // null when it cannot be null. A function the translator accepts is strict: lower(x) is null
     // exactly when x is, so its test is its nullable inputs' tests ORed (ANDed for IS NOT NULL). A
-    // coalesce is null when all its inputs are, a concatenation never (its operands are coalesced),
-    // HasValue never.
+    // coalesce is null when all the operands it is written with are, a concatenation never (its
+    // operands are coalesced), HasValue never.
     private static string? NullCheck(Expression node, ParameterExpression root, bool isNull)
     {
         while (node is UnaryExpression { NodeType: ExpressionType.Convert } convert)
@@ -414,10 +415,13 @@ internal static class NpgsqlLinqIndexTranslator
         {
             case BinaryExpression { NodeType: ExpressionType.Coalesce } coalesce:
             {
-                // Null only when every input is; an input that cannot be null makes it never null.
-                var left  = NullCheck(coalesce.Left, root, isNull);
-                var right = NullCheck(coalesce.Right, root, isNull);
-                return left is null || right is null ? null : Combine([left, right], all: isNull);
+                // Null only when every operand is; an operand that cannot be null makes it never
+                // null. The operands are the ones the coalesce is written with, so the one of
+                // `x.A ?? x.A` is tested once, as EF Core tests it.
+                var checks = WrittenCoalesceOperands(coalesce, root, operand => SqlOrNull(operand, root))
+                            .Select(written => NullCheck(written.Operand, root, isNull))
+                            .ToList();
+                return checks.Contains(null) ? null : Combine(checks, all: isNull);
             }
 
             case MemberExpression { Expression: { } target } member
@@ -447,7 +451,7 @@ internal static class NpgsqlLinqIndexTranslator
     // nullable when any member on it is (a Nullable<T>, or a reference type not annotated as
     // non-nullable — oblivious code counts as nullable); anything computed from paths is nullable
     // when one of them is, since lower(NULL) and length(NULL) are NULL. A coalesce is nullable
-    // only through its fallback, and a concatenation never is (its operands are coalesced).
+    // only when each of its operands is, and a concatenation never is (its operands are coalesced).
     private static bool CanBeNull(Expression node, ParameterExpression root)
     {
         while (node is UnaryExpression { NodeType: ExpressionType.Convert } convert)
@@ -456,8 +460,10 @@ internal static class NpgsqlLinqIndexTranslator
         if (!DependsOnParameter(node, root))
             return Evaluate(node) is null;
 
+        // Until 5.7.0 the right side alone decided, so `x.Name ?? x.Nick` over a required Name
+        // counted as nullable, where C# and EF Core's query have the Name (#218).
         if (node is BinaryExpression { NodeType: ExpressionType.Coalesce } coalesce)
-            return CanBeNull(coalesce.Right, root);
+            return CanBeNull(coalesce.Left, root) && CanBeNull(coalesce.Right, root);
 
         // A concatenation coalesces its nullable operands, so it is never null itself.
         if (IsConcatenation(node))
@@ -515,11 +521,13 @@ internal static class NpgsqlLinqIndexTranslator
             if (IsConcatenation(node))
                 return node;
 
-            // `a ?? b` is null only when b is.
             if (node.NodeType != ExpressionType.Coalesce)
                 return base.VisitBinary(node);
 
-            Visit(node.Right);
+            // `a ?? b` is null only when a and b both are, whatever else they read.
+            if (CanBeNull(node, root))
+                Found = true;
+
             return node;
         }
     }
@@ -546,7 +554,12 @@ internal static class NpgsqlLinqIndexTranslator
                 return $"({ConcatOperand(concat.Left, root)} || {ConcatOperand(concat.Right, root)})";
 
             case BinaryExpression { NodeType: ExpressionType.Coalesce } coalesce when ValueOperators.Contains(coalesce.NodeType):
-                return $"coalesce({Visit(coalesce.Left, root)}, {Visit(coalesce.Right, root)})";
+            {
+                // Each operand is translated, written or not, so one the translator does not
+                // support is refused as before.
+                var written = WrittenCoalesceOperands(coalesce, root, operand => Visit(operand, root));
+                return written.Count == 1 ? written[0].Sql! : $"coalesce({string.Join(", ", written.Select(w => w.Sql))})";
+            }
 
             case ConstantExpression constant:
                 return Literal(constant.Value);
@@ -557,6 +570,78 @@ internal static class NpgsqlLinqIndexTranslator
             return Literal(Evaluate(node));
 
         throw NotSupported(node);
+    }
+
+    // ── ?? ──
+    // PostgreSQL uses an expression index only for a query whose expression matches it, so a ?? is
+    // written as EF Core's query writes the same lambda, which is not operand by operand. EF Core 10
+    // does three things to it. A null constant on the left of a ?? gives way to the right side
+    // (SqlExpressionFactory.Coalesce). Nested calls become one call, and an operand the call already
+    // has is left out (SqlExpressionSimplifyingExpressionVisitor). And the call ends at the first
+    // operand that cannot be null, which alone is no call at all (SqlNullabilityProcessor). Until
+    // 5.7.0 `a ?? b ?? c` was coalesce(a, coalesce(b, c)), and `x.Name ?? "-"` over a required Name
+    // kept its coalesce: both indexes were built and served no query EF Core writes (#218).
+
+    // The operands of a ?? in the order they are tried, a nested ?? taken apart.
+    private static List<Expression> CoalesceOperands(Expression node, ParameterExpression root)
+    {
+        var inner = node;
+        while (inner is UnaryExpression { NodeType: ExpressionType.Convert } convert && IsLift(convert))
+            inner = convert.Operand;
+
+        if (inner is not BinaryExpression { NodeType: ExpressionType.Coalesce } coalesce)
+            return [node];
+
+        var left  = CoalesceOperands(coalesce.Left, root);
+        var right = CoalesceOperands(coalesce.Right, root);
+
+        return left is [var only] && IsNullValue(only, root) ? right : [.. left, .. right];
+    }
+
+    // A conversion that is no cast in SQL: to or from the nullable of the same type. A widening is
+    // one in EF Core's query, and a ?? under it stays a call of its own there,
+    // COALESCE(a, COALESCE(b, c)::bigint), which is what PostgreSQL builds from the nested call
+    // written without the cast.
+    private static bool IsLift(UnaryExpression convert)
+        => (Nullable.GetUnderlyingType(convert.Type) ?? convert.Type)
+        == (Nullable.GetUnderlyingType(convert.Operand.Type) ?? convert.Operand.Type);
+
+    // The operands a ?? is written with, each with its SQL: the first of those that translate
+    // alike, and none after the first that cannot be null. Visit and NullCheck both read this, so
+    // the null test of a coalesce is over the operands in its SQL.
+    private static List<(Expression Operand, string? Sql)> WrittenCoalesceOperands(
+        BinaryExpression coalesce, ParameterExpression root, Func<Expression, string?> sqlOf)
+    {
+        var written = new List<(Expression Operand, string? Sql)>();
+        var settled = false;
+
+        foreach (var operand in CoalesceOperands(coalesce, root))
+        {
+            var sql = sqlOf(operand);
+
+            if (settled || (sql is not null && written.Any(w => w.Sql == sql)))
+                continue;
+
+            written.Add((operand, sql));
+            settled = !CanBeNull(operand, root);
+        }
+
+        return written;
+    }
+
+    // NullCheck asks which operands are the same before any is visited, and it can test an operand
+    // for null that Visit refuses: (int?)x.Paid is null exactly when Paid is. Such an operand has no
+    // SQL to be the same as another's, and stays.
+    private static string? SqlOrNull(Expression operand, ParameterExpression root)
+    {
+        try
+        {
+            return Visit(operand, root);
+        }
+        catch (NotSupportedException)
+        {
+            return null;
+        }
     }
 
     // C# concatenates null as an empty string; PostgreSQL's || returns NULL. An index on

@@ -593,7 +593,10 @@ differ let satellites resolve what the core cannot:
   rules, which is what turns the change into one drop-and-create per affected index. Default index
   names come from `ResolvedIndexPart.NameToken` (container plus path), never from the rendered SQL,
   so a rendering change never renames an index; and `ResolvedIndexPart` equality ignores both
-  internal members, or identical SQL would still rebuild. Exclusion constraint filters pass
+  internal members, or identical SQL would still rebuild. A change in how the translator writes a
+  typed lambda needs no step: the lambda is translated where it is declared and the snapshot holds
+  the template, so the old text differs from the new one by itself, as `Substring` and `Trim` did
+  in 5.5.0 and `??` in 5.7.0 (#218). Exclusion constraint filters pass
   `renderingVersion: 1` and keep the old rendering: rebuilding a constraint buys no enforcement.
   The exception is a member the current rendering casts (a number, boolean, uuid or enum): as
   text it never applied (42883, 42804), so since 5.5.0 it takes the current rendering, on both
@@ -642,6 +645,21 @@ until 5.7.0 the translator dropped every `Convert`, and `(int)x.Amount == 2` was
 `"Amount" = 2`, true of 2.4 in C# and false of it in the database (#217). The node's types decide,
 not whether it has a method, since decimal's conversions are operator methods. On a captured value
 the cast is applied before the literal is written, where it used to be dropped as well.
+
+A `??` is written as EF Core's query writes the same lambda, which is not operand by operand (#218).
+EF Core 10 gives a null constant on the left of a `??` up for the right side, makes nested calls one
+call and leaves out an operand the call already has, and ends the call at the first operand that
+cannot be null, which alone is no call. Until 5.7.0 `a ?? b ?? c` was
+`coalesce(a, coalesce(b, c))` and `x.Name ?? "-"` over a required `Name` kept its coalesce: both
+indexes were built and served no query. `NpgsqlLinqIndexTranslator.WrittenCoalesceOperands` is the
+one reading of a `??`, for `Visit` and for `NullCheck`, so the null test of a coalesce is over the
+operands in its SQL; `CanBeNull` asks both sides, where the right side alone used to decide. Two
+things stay as they were on purpose. A `??` under a widening (`x.Long ?? x.A ?? x.B`) stays a call
+of its own, since EF Core writes the widening as a cast there and PostgreSQL adds the same cast to
+the nested call. And the wrapper a concatenation puts around an operand that can be null stays
+around a coalesce, `coalesce(coalesce(a, b), '')`, as in EF Core's query. One row differs knowingly:
+EF Core 10 does not find two reads of one `ToJson()` member equal, and keeps `COALESCE(m, m)` where
+the translator writes the member once (`waivers.txt`).
 
 `NULLS FIRST/LAST` (`DbOrder.NullsFirst/NullsLast`, `ExpressionIndexBuilder.NullsFirst()/NullsLast()`)
 rides on the parts as `NullSort`. EF's native `CreateIndexOperation` has no slot for it, so any

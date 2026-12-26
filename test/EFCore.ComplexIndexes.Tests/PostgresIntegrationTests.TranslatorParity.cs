@@ -114,6 +114,73 @@ public partial class PostgresIntegrationTests
         AssertRejected("INSERT INTO ig_badges (\"Id\", \"Code\") VALUES (2, 'A')");
     }
 
+    // ── A chain of ?? is the expression of EF Core's query (#218) ──
+
+    private class Alias
+    {
+        public int     Id    { get; set; }
+        public string? Nick  { get; set; }
+        public string? First { get; set; }
+        public string? Other { get; set; }
+        public string  Last  { get; set; } = "";
+    }
+
+    private class AliasContext(DbContextOptions<AliasContext> options) : DbContext(options)
+    {
+        public DbSet<Alias> Aliases => Set<Alias>();
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder) =>
+            modelBuilder.Entity<Alias>(b =>
+            {
+                b.ToTable("ig_aliases");
+                b.HasKey(x => x.Id);
+                b.HasExpressionIndex(x => x.Nick ?? x.First ?? x.Last, indexName: "ix_ig_aliases_chain");
+                b.HasExpressionIndex(x => (x.Last ?? "x").ToLower(), indexName: "ix_ig_aliases_never_null");
+                b.HasComplexIndex(x => x.Id, x => (x.Nick ?? x.First ?? x.Other) == "pick", indexName: "ix_ig_aliases_filter");
+            });
+    }
+
+    // Until 5.7.0 the first index was on coalesce("Nick", coalesce("First", "Last")) and the second
+    // on lower(coalesce("Last", 'x')): both applied, and neither is the expression EF Core's query
+    // has. Sequential scans are off, so "not used" can only mean "cannot be used".
+    [TestMethod(DisplayName = "EF Core's queries over a ?? chain use the indexes the differ created")]
+    public void Coalesce_chain_indexes_serve_ef_queries()
+    {
+        Migrate<AliasContext>();
+
+        using var context = new AliasContext(new DbContextOptionsBuilder<AliasContext>().UseNpgsql(ConnectionString).Options);
+        context.Aliases.AddRange(Enumerable.Range(0, 300).Select(i => new Alias
+        {
+            Nick  = i % 3 == 0 ? $"nick-{i}" : null,
+            First = i % 3 == 1 ? $"first-{i}" : null,
+            Other = i == 5 ? "pick" : null,
+            Last  = $"Last-{i}",
+        }));
+        context.SaveChanges();
+
+        var queries = new (string Index, IQueryable<Alias> Query)[]
+        {
+            ("ix_ig_aliases_chain",      context.Aliases.Where(x => (x.Nick ?? x.First ?? x.Last) == "first-4")),
+            ("ix_ig_aliases_never_null", context.Aliases.Where(x => (x.Last ?? "x").ToLower() == "last-7")),
+            ("ix_ig_aliases_filter",     context.Aliases.Where(x => (x.Nick ?? x.First ?? x.Other) == "pick")),
+        };
+
+        using var connection = new NpgsqlConnection(ConnectionString);
+        connection.Open();
+        using (var off = new NpgsqlCommand("SET enable_seqscan = off", connection))
+            off.ExecuteNonQuery();
+        using (var analyze = new NpgsqlCommand("ANALYZE ig_aliases", connection))
+            analyze.ExecuteNonQuery();
+
+        foreach (var (index, query) in queries)
+        {
+            Assert.HasCount(1, query.ToList(), $"The query for {index} finds one row.");
+
+            var plan = Answer(connection, "EXPLAIN (COSTS OFF) " + query.ToQueryString());
+            StringAssert.Contains(plan, index, $"{index} is not used:\n{plan}");
+        }
+    }
+
     private static string Answer(NpgsqlConnection connection, string sql)
     {
         using var command = new NpgsqlCommand(sql, connection);
