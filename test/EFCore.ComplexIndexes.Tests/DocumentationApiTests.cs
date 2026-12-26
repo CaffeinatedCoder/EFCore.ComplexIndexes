@@ -51,7 +51,7 @@ public class DocumentationApiTests
     {
         // EF Core
         "ComplexProperty", "ComplexCollection", "Property", "HasColumnName", "HasKey", "ToJson", "Entity", "ToTable",
-        "HasDefaultValue", "HasDefaultValueSql", "HasComment", "HasColumnType", "IsRequired",
+        "HasDefaultValue", "HasDefaultValueSql", "HasComment", "HasColumnType", "IsRequired", "HasJsonPropertyName",
         "MigrationsAssembly", "UseInternalServiceProvider", "ReplaceService",
         "EnsureCreated", "GenerateCreateScript", "Migrate", "GetEntityTypes", "HasConversion",
         // Npgsql
