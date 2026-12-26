@@ -358,7 +358,7 @@ public class CustomMigrationsModelDiffer(
             return operations.Any(o => o is ITableMigrationOperation table
                                     && table.Table  == current.TableName
                                     && table.Schema == current.Schema
-                                    && RequiresIndexRecreation(o, columns, filterColumns));
+                                    && RequiresIndexRecreation(o, current, columns, filterColumns));
         }
 
         if (target is not null)
@@ -687,9 +687,11 @@ public class CustomMigrationsModelDiffer(
     /// </summary>
     /// <remarks>
     /// EF Core moves its own indexes out of the way of its operations, and a complex index is not
-    /// one of them. Off in the core: PostgreSQL, SQLite's in-place operations and MySQL need nothing.
+    /// one of them. Off in the core: SQLite's in-place operations and MySQL need nothing.
     /// The SQL Server satellite turns it on for <c>ALTER COLUMN</c>, which SQL Server refuses on a
-    /// column an index uses.
+    /// column an index uses. The PostgreSQL one turns it on for a column Npgsql drops and adds
+    /// again (#184) and, through the internal overload that gets the index, for a type change
+    /// under a filter or an expression (#221).
     /// </remarks>
     /// <param name="operation">A base operation on the index's table.</param>
     /// <param name="columns">Every column the index reads: its key columns, included columns, and the columns its filter or expressions name.</param>
@@ -701,6 +703,13 @@ public class CustomMigrationsModelDiffer(
     // one a filter reads (#182). Internal, since the descriptor's filter is.
     internal virtual bool RequiresIndexRecreation(MigrationOperation operation, IReadOnlySet<string> columns, IReadOnlySet<string> filterColumns)
         => RequiresIndexRecreation(operation, columns);
+
+    // RequiresIndexRecreation with the index itself, for a provider whose answer depends on how the
+    // index reads a column: PostgreSQL changes a type under a key column cleanly, and under a filter
+    // or an expression it does not (#221). Internal, since the descriptor is.
+    internal virtual bool RequiresIndexRecreation(
+        MigrationOperation operation, IndexDescriptor index, IReadOnlySet<string> columns, IReadOnlySet<string> filterColumns)
+        => RequiresIndexRecreation(operation, columns, filterColumns);
 
     // Key columns, every included column (an array-valued provider option), and the table's
     // columns that the filter or an expression part names. The text match over-approximates, which
