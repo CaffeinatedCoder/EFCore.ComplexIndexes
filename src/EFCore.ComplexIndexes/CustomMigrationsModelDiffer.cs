@@ -84,6 +84,50 @@ public class CustomMigrationsModelDiffer(
 
     private readonly ICurrentDbContext? _currentContext;
 
+    /// <summary>
+    /// Whether <paramref name="model"/> is one a project has stored: its snapshot, or the target
+    /// model of a migration. A stored model is read and never refused.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// What a differ refuses of a model it refuses of the one being built, so that the declaration
+    /// can be changed. EF Core hands it a stored model on either side: the snapshot is the source of
+    /// Up and the <em>target</em> of Down (<c>MigrationsScaffolder.ScaffoldMigration</c>), and
+    /// <c>migrations remove</c> compares two stored models. Until 5.6.1 every "target only" check ran
+    /// on whatever stood as the target, so a project whose snapshot held something a later version
+    /// refuses could not scaffold the migration that takes it out: Up passed and Down threw the
+    /// refusal whose advice had just been followed (#220).
+    /// </para>
+    /// <para>
+    /// Told by shape: a snapshot rebuilds every entity type as a property bag, which is what
+    /// <see cref="FindConvertedMember"/> relies on already. A model with one CLR entity type is
+    /// never taken for stored, so a mistake here refuses too much, which is loud, and not too
+    /// little. The one model the shape could excuse wrongly, a context of nothing but property
+    /// bags, is told by reference where the differ knows its context: the context's own model is
+    /// held to every check, whatever its shape.
+    /// </para>
+    /// </remarks>
+    private protected bool IsStoredModel(IRelationalModel? model)
+    {
+        if (model is null)
+            return false;
+
+        if (_currentContext is not null
+         && ReferenceEquals(model.Model, _currentContext.Context.GetService<IDesignTimeModel>().Model))
+            return false;
+
+        var any = false;
+        foreach (var entityType in model.Model.GetEntityTypes())
+        {
+            if (!entityType.IsPropertyBag)
+                return false;
+
+            any = true;
+        }
+
+        return any;
+    }
+
     // Read from the type mapping source because the differ has no other view of the provider; the
     // core serves SQLite without a satellite.
     private readonly bool _rebuildsTablesLikeSqlite =
@@ -226,18 +270,24 @@ public class CustomMigrationsModelDiffer(
         var sourceIndexes = ResolveSource(operations, () => ExtractAllIndexDescriptors(source));
         var targetIndexes = ExtractAllIndexDescriptors(target);
 
-        // Target only: the source is history. A snapshot that already contains a collision must
-        // still be diffable, or the model could never be fixed.
-        ValidateUniqueIndexNames(targetIndexes);
-        ValidateNoNativeIndexNameCollision(target, targetIndexes);
-        ValidateIndexNameLengths(target, targetIndexes);
-        ValidateQueryUsableLeadingParts(targetIndexes);
-        ValidateFilterComparisons(targetIndexes);
-        ValidateRenderableParts(targetIndexes);
-        ValidateNothingOnlyTheSatelliteRenders(target, targetIndexes);
-        ValidateIncludedColumns(target, targetIndexes);
-        if (target is not null)
-            ValidateTargetIndexes(target, targetIndexes);
+        // The model being built only: the source is history, and so is a stored model that stands
+        // as the target, which is what Down and migrations remove hand over (IsStoredModel). A
+        // snapshot that already contains a collision must still be diffable, both ways, or the
+        // model could never be fixed.
+        var refuses = !IsStoredModel(target);
+        if (refuses)
+        {
+            ValidateUniqueIndexNames(targetIndexes);
+            ValidateNoNativeIndexNameCollision(target, targetIndexes);
+            ValidateIndexNameLengths(target, targetIndexes);
+            ValidateQueryUsableLeadingParts(targetIndexes);
+            ValidateFilterComparisons(targetIndexes);
+            ValidateRenderableParts(targetIndexes);
+            ValidateNothingOnlyTheSatelliteRenders(target, targetIndexes);
+            ValidateIncludedColumns(target, targetIndexes);
+            if (target is not null)
+                ValidateTargetIndexes(target, targetIndexes);
+        }
 
         if (sourceIndexes.Count == 0 && targetIndexes.Count == 0)
             return operations;
@@ -381,7 +431,7 @@ public class CustomMigrationsModelDiffer(
         var rebuildCreates = new List<CreateIndexOperation>();
         foreach (var tgt in afterRebuild)
         {
-            var op = BuildCreateIndexOperation(tgt);
+            var op = BuildCreateIndexOperation(tgt, refuses);
             (op.Table, op.Schema) = rebuiltTables[(tgt.TableName, tgt.Schema)];
             op.Filter = SqliteRebuildMigrationsSqlGenerator.Mark(op.Filter);
             op.AddAnnotation(ComplexIndexAnnotations.AfterTableRebuild, true);
@@ -391,9 +441,10 @@ public class CustomMigrationsModelDiffer(
         // Placed after the base operations, so newly added columns exist before their indexes.
         var creates = new List<CreateIndexOperation>();
         foreach (var tgt in pendingCreates)
-            creates.Add(BuildCreateIndexOperation(tgt));
+            creates.Add(BuildCreateIndexOperation(tgt, refuses));
 
-        ValidateCreatedIndexes([.. rebuildCreates, .. creates]);
+        if (refuses)
+            ValidateCreatedIndexes([.. rebuildCreates, .. creates]);
 
         if (drops.Count == 0 && renames.Count == 0 && rebuildCreates.Count == 0 && creates.Count == 0)
             return operations;
@@ -401,7 +452,8 @@ public class CustomMigrationsModelDiffer(
         return [.. drops, .. rebuildCreates, .. operations, .. renames, .. creates];
     }
 
-    private CreateIndexOperation BuildCreateIndexOperation(IndexDescriptor tgt)
+    // validate: false for a stored model's index, which Down creates again as it was scaffolded.
+    private CreateIndexOperation BuildCreateIndexOperation(IndexDescriptor tgt, bool validate)
     {
         var op = new CreateIndexOperation
                  {
@@ -435,7 +487,8 @@ public class CustomMigrationsModelDiffer(
         if (tgt.RequiresPartsAnnotation)
             op.AddAnnotation(ComplexIndexAnnotations.IndexParts, IndexPartsSerializer.Serialize(tgt.Parts));
 
-        ValidateCreateIndexOperation(op);
+        if (validate)
+            ValidateCreateIndexOperation(op);
 
         return op;
     }
@@ -1588,7 +1641,9 @@ public class CustomMigrationsModelDiffer(
             var tables = DeclarationTables(entityType);
             if (tables.Count == 0)
             {
-                ThrowIfDeclaredOnUnmappedType(entityType, "complex indexes");
+                // In a stored model it produced nothing when it was scaffolded, and is read as that.
+                if (!IsStoredModel(relationalModel))
+                    ThrowIfDeclaredOnUnmappedType(entityType, "complex indexes");
                 continue;
             }
 

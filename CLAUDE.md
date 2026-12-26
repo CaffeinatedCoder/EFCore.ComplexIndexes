@@ -407,6 +407,22 @@ that sees across the two stores (property-level annotations vs the entity-level 
 snapshot that already contains a collision must stay diffable, or the model could never be fixed.
 Without these, two same-named declarations scaffolded fine and failed at apply time with 42P07.
 
+"Target model only" means the model being built, never a stored one, and the target is not always
+the former. EF Core diffs both ways: the snapshot is the source of Up and the *target* of Down, and
+`migrations remove` compares two stored models. Until 5.6.1 every such check ran on whatever stood
+as the target, so the migration that corrected a refused model passed Up and threw on Down, with
+the refusal whose advice had just been followed (#220). `CustomMigrationsModelDiffer.IsStoredModel`
+decides: a model whose entity types are all property bags is a snapshot (the shape
+`FindConvertedMember` already reads), unless it is the context's own design-time model, which the
+differ knows by reference when it was constructed with its context. Every refusal of a model asks
+it first: the checks at the top of `GetDifferences`, `ValidateCreateIndexOperation` for the
+indexes Down creates again, `ThrowIfDeclaredOnUnmappedType` on either side, and the Npgsql differ's
+name, length and filter checks. What stays an error for any model is a stored form that cannot be
+read, and a refusal about the migration's operations (SQLite's rebuild). `StoredModelRefusalTests`
+holds one row per refusal over a compiled snapshot (`SnapshotHarness`), as the model being built,
+as Up, as Down and as `migrations remove` asks; a new check gets a row there, or it is the next
+one a project cannot leave.
+
 `NpgsqlExclusionConstraintExtensions.Store` follows the identical rule — ordered elements
 (operators ignored, as direction is for indexes) **plus filter**, with the same
 both-must-be-named guard, plus the same two-level name-uniqueness validation
