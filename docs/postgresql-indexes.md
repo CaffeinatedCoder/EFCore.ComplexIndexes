@@ -165,6 +165,10 @@ The lambda can use a small set of operations on purpose:
   queries.
 - **Constants.** A captured variable is evaluated and written into the SQL, formatted with the
   invariant culture.
+- **Number conversions.** The conversions the compiler adds, as in `x.Count == 5L`, are left out. A
+  cast you write that can change a number, `(int)x.Amount` for example, throws: compare the column as
+  it is, or use the raw-SQL overload. A cast of a captured variable is applied before its value is
+  written.
 
 Anything else throws `NotSupportedException` **where you declare the index**, and the message points
 you to the raw-SQL overload. That includes any other member of a scalar type, such as

@@ -6,7 +6,7 @@ covers all three packages, which share one version number and release together.
 
 ## [5.7.0] — 2026-10-23
 
-A path through a value converter has to name the member the converter stores: [Changed answers in 5.7.0](https://github.com/CaffeinatedCoder/EFCore.ComplexIndexes/blob/main/docs/upgrading.md#changed-answers-in-570).
+Declarations that built another index than they said now fail where you declare them or at `migrations add`: [Changed answers in 5.7.0](https://github.com/CaffeinatedCoder/EFCore.ComplexIndexes/blob/main/docs/upgrading.md#changed-answers-in-570).
 
 ### Changed answers
 

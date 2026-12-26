@@ -17,11 +17,12 @@ upgrade does is in [docs/upgrading.md](docs/upgrading.md), and
 
 ## [5.7.0] — 2026-10-23
 
-A path through a value converter has to name the member the converter stores: [Changed answers in 5.7.0](https://github.com/CaffeinatedCoder/EFCore.ComplexIndexes/blob/main/docs/upgrading.md#changed-answers-in-570).
+Declarations that built another index than they said now fail where you declare them or at `migrations add`: [Changed answers in 5.7.0](https://github.com/CaffeinatedCoder/EFCore.ComplexIndexes/blob/main/docs/upgrading.md#changed-answers-in-570).
 
 ### Changed answers
 
 - Indexes: a path through a value converter must name the member the converter stores. `x => x.Email.Domain` fails at `migrations add` where the converter stores `Email.Value`, in an index, a filter, an `IncludeProperties(…)` entry or an exclusion element. It resolved to the whole column, so a unique index per domain was built per address ([#215](https://github.com/CaffeinatedCoder/EFCore.ComplexIndexes/issues/215), [Upgrading](https://github.com/CaffeinatedCoder/EFCore.ComplexIndexes/blob/main/docs/upgrading.md#a-path-through-a-value-converter-must-name-the-member-it-stores)).
+- Filters: on PostgreSQL, a cast that can change a number, `(int)x.Amount == 2` for example, throws where you declare a typed filter or a typed expression index, and a cast of a captured value is applied before the value is written. The cast was left out, so the index held other rows than the lambda ([#217](https://github.com/CaffeinatedCoder/EFCore.ComplexIndexes/issues/217), [Upgrading](https://github.com/CaffeinatedCoder/EFCore.ComplexIndexes/blob/main/docs/upgrading.md#a-cast-that-can-change-a-number-fails-in-a-typed-filter-or-expression)).
 
 ### Fixed
 

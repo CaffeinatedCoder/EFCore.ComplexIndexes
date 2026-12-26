@@ -529,8 +529,10 @@ or fixed length, and a computed column's expression.
 
 ## Changed answers in 5.7.0
 
-This changes only a model that names a member of a value object stored through a value converter.
-A model without such a path writes no migration, and the snapshot stays as it is.
+These change only a model that names a member of a value object stored through a value converter,
+or that casts a number in a typed filter or a typed expression index on PostgreSQL. Any other model
+writes no migration, and the snapshot stays as it is. The second one fails when your model is built,
+so check for it before you deploy.
 
 ### A path through a value converter must name the member it stores
 
@@ -570,3 +572,33 @@ Good to know:
 - **A database you already migrated keeps the index on the whole column** until you change the
   declaration. On PostgreSQL, `SELECT indexdef FROM pg_indexes WHERE tablename = '<table>'` shows
   what each index is built on.
+
+### A cast that can change a number fails in a typed filter or expression
+
+```csharp
+builder.HasComplexIndex(x => x.Id, x => (int)x.Amount == 2);   // throws NotSupportedException
+```
+
+On PostgreSQL, a typed filter or a typed expression index now throws (`NotSupportedException`) where
+you declare it, when it casts one number type to another and the cast can change the value:
+`(int)x.Amount`, `(float)x.Rate`, `(short)x.Count`. Before, the package left the cast out and wrote
+`"Amount" = 2`. C# calls an amount of 2.4 equal to 2 after the cast, and PostgreSQL does not, so the
+index held other rows than your lambda. The migration ran without an error.
+
+What you do: compare the column without the cast, or write the condition yourself in the string
+overload, `filter: "{Amount} >= 2 AND {Amount} < 3"` for example. When you change the declaration,
+the next `migrations add` drops the index and creates it with the new condition.
+
+Good to know:
+
+- **This fails when your model is built, not at `migrations add`.** The package translates a typed
+  filter where you declare it. An application with such a cast throws when EF Core first builds the
+  model, which is at startup or on the first query. Look for casts in your typed filters and typed
+  expression indexes before you deploy.
+- **The conversions the compiler adds still work.** `x.Count == 5L`, `x.Ratio == 0.5` and a
+  comparison with a nullable cannot change the value, and are written as before.
+- **A cast of a captured value is applied.** With `var threshold = 2.7`, the filter
+  `x.Count == (int)threshold` now compares with 2, as C# does. Before, it compared with 2.7. The next
+  `migrations add` drops such an index and creates it with the corrected condition.
+- **A database you already migrated keeps the old condition** until you change the declaration.
+  `SELECT indexdef FROM pg_indexes WHERE tablename = '<table>'` shows it.
