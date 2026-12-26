@@ -6,7 +6,7 @@ covers all three packages, which share one version number and release together.
 
 ## [5.7.0] — 2026-10-23
 
-Declarations that built another index than they said now fail where you declare them or at `migrations add`: [Changed answers in 5.7.0](https://github.com/CaffeinatedCoder/EFCore.ComplexIndexes/blob/main/docs/upgrading.md#changed-answers-in-570).
+Declarations that built another index than they said now fail where you declare them or at `migrations add`, and on PostgreSQL a changed column type keeps the condition you declared: [Changed answers in 5.7.0](https://github.com/CaffeinatedCoder/EFCore.ComplexIndexes/blob/main/docs/upgrading.md#changed-answers-in-570).
 
 ### Changed answers
 

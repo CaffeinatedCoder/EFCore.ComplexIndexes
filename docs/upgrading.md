@@ -529,10 +529,11 @@ or fixed length, and a computed column's expression.
 
 ## Changed answers in 5.7.0
 
-These change only a model that names a member of a value object stored through a value converter,
-or that casts a number in a typed filter or a typed expression index on PostgreSQL. Any other model
-writes no migration, and the snapshot stays as it is. The second one fails when your model is built,
-so check for it before you deploy.
+Two of these change only a model that names a member of a value object stored through a value
+converter, or that casts a number in a typed filter or a typed expression index on PostgreSQL. The
+cast fails when your model is built, so check for it before you deploy. One changes only a migration
+that changes a column's type or collation on PostgreSQL. It also asks you to check a database that
+already ran such a migration. Any other model writes no migration, and the snapshot stays as it is.
 
 ### A path through a value converter must name the member it stores
 
