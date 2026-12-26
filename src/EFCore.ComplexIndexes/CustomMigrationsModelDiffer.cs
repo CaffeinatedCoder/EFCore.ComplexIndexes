@@ -109,16 +109,20 @@ public class CustomMigrationsModelDiffer(
     /// </para>
     /// </remarks>
     private protected bool IsStoredModel(IRelationalModel? model)
-    {
-        if (model is null)
-            return false;
+        => model is not null && IsStoredModel(model.Model);
 
+    /// <summary>
+    /// <see cref="IsStoredModel(IRelationalModel?)"/> for a check that runs while one part is
+    /// resolved, where the entity type is at hand and the relational model is not.
+    /// </summary>
+    private protected bool IsStoredModel(IModel model)
+    {
         if (_currentContext is not null
-         && ReferenceEquals(model.Model, _currentContext.Context.GetService<IDesignTimeModel>().Model))
+         && ReferenceEquals(model, _currentContext.Context.GetService<IDesignTimeModel>().Model))
             return false;
 
         var any = false;
-        foreach (var entityType in model.Model.GetEntityTypes())
+        foreach (var entityType in model.GetEntityTypes())
         {
             if (!entityType.IsPropertyBag)
                 return false;

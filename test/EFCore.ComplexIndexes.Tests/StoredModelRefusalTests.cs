@@ -45,6 +45,7 @@ public class StoredModelRefusalTests
         Case<MemberTheConverterDoesNotStore>(Db.Npgsql, "stores 'Value'"),
         Case<MemberTheConverterDoesNotStore>(Db.SqlServer, "stores 'Value'"),
         Case<LeadingDateMember>(Db.Npgsql, "starts with the JSON member"),
+        Case<JsonMemberNamedNull>(Db.Npgsql, "PostgreSQL reads an unquoted null there as NULL"),
         Case<IncludedColumnThatIsNone>(Db.Npgsql, "neither a property path of the entity nor a column"),
         Case<IndexOnATypeWithoutATable>(Db.Sqlite, "is not mapped to a table"),
         Case<IndexOnATypeWithoutATable>(Db.Npgsql, "is not mapped to a table"),
@@ -411,6 +412,44 @@ internal sealed class LeadingDateMember : IStoredCase
         b.ComplexProperty(x => x.Profile, p => p.ToJson("profile"));
         b.HasComplexIndex(x => x.Profile.At, isUnique: unique, indexName: "ix_at");
     });
+}
+
+internal class StoredPrefs
+{
+    public StoredProfile Addr { get; set; } = new();
+}
+
+internal class StoredPerson
+{
+    public int         Id    { get; set; }
+    public StoredPrefs Prefs { get; set; } = new();
+}
+
+// A snapshot scaffolded before the refusal holds the index over '{Addr,null}', and is read as it
+// was written, so the migration that takes it out can be scaffolded (#219).
+internal sealed class JsonMemberNamedNull : IStoredCase
+{
+    public void Refused(ModelBuilder modelBuilder) => modelBuilder.Entity<StoredPerson>(b =>
+    {
+        Map(b);
+        b.HasComplexIndex(x => x.Prefs.Addr.Kind, isUnique: true, indexName: "ux_kind");
+    });
+
+    public void Corrected(ModelBuilder modelBuilder) => modelBuilder.Entity<StoredPerson>(b =>
+    {
+        Map(b);
+        b.HasExpressionIndex("\"prefs\" #>> ARRAY['Addr','null']::text[]", isUnique: true, indexName: "ux_kind");
+    });
+
+    private static void Map(Microsoft.EntityFrameworkCore.Metadata.Builders.EntityTypeBuilder<StoredPerson> b)
+    {
+        b.ToTable("persons");
+        b.ComplexProperty(x => x.Prefs, p =>
+        {
+            p.ToJson("prefs");
+            p.ComplexProperty(x => x.Addr, a => a.Property(x => x.Kind).HasJsonPropertyName("null"));
+        });
+    }
 }
 
 internal sealed class IncludedColumnThatIsNone : IStoredCase

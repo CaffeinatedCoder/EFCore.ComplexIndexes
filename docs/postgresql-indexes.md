@@ -298,7 +298,10 @@ cast:
 | primitive collection, `JsonDocument` or other `jsonb` member | `"profile" -> 'Tags'` (`jsonb`) | a GIN over it |
 | `DateTime`, `DateTimeOffset`, `DateOnly`, `TimeOnly` | `"profile" ->> 'At'` (text) | uniqueness only |
 
-`HasJsonPropertyName` is followed throughout.
+`HasJsonPropertyName` is followed throughout. One name fails: a nested member whose JSON name is
+`null`, in any case. Npgsql writes its path as `'{Address,null}'`, which PostgreSQL reads as NULL
+for every row, so `migrations add` fails and the message gives you the expression to write by hand
+([Upgrading](upgrading.md#a-json-member-named-null-fails-inside-a-nested-document)).
 
 Date and time members are the exception. Npgsql's queries cast them to `timestamp with time zone`,
 `date` or `time`. PostgreSQL can't index those casts, because the conversion from text is not

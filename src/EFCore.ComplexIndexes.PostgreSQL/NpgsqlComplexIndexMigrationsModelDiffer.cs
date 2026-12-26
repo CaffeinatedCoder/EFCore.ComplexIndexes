@@ -316,7 +316,7 @@ public class NpgsqlComplexIndexMigrationsModelDiffer(
 
         var leaf = current.FindProperty(segments[^1]);
         if (leaf is null)
-            return ResolveComplexLeaf(current, segments[^1], containerColumn, jsonPath, part, queryAligned, storeObject);
+            return ResolveComplexLeaf(entityType, current, segments[^1], containerColumn, jsonPath, part, queryAligned, storeObject);
 
         if (containerColumn is null)
             return null;
@@ -346,6 +346,9 @@ public class NpgsqlComplexIndexMigrationsModelDiffer(
                                           ? (part.PropertyPath, storeType)
                                           : null
                    };
+
+        ThrowIfPathLiteralReadsNull(
+            entityType, part.PropertyPath, containerColumn, jsonPath, () => RenderJsonScalar(leaf, containerColumn, jsonPath, namesQuoted: true).Sql);
 
         var (sql, fallbackStoreType) = RenderJsonScalar(leaf, containerColumn, jsonPath);
 
@@ -381,14 +384,15 @@ public class NpgsqlComplexIndexMigrationsModelDiffer(
     // scalar such as a JsonDocument), no cast for a string mapping, decode() for bytea, and a CAST to
     // the store type for everything else — except where that cast is not IMMUTABLE, which falls
     // back to text and reports the store type the queries use instead.
-    private (string Sql, string? FallbackStoreType) RenderJsonScalar(IProperty leaf, string containerColumn, List<string> jsonPath)
+    private (string Sql, string? FallbackStoreType) RenderJsonScalar(
+        IProperty leaf, string containerColumn, List<string> jsonPath, bool namesQuoted = false)
     {
         var mapping = leaf.FindRelationalTypeMapping() ?? _typeMappingSource.FindMapping(leaf);
 
         if (leaf.IsPrimitiveCollection || mapping?.StoreTypeNameBase is "jsonb" or "json")
-            return (BuildJsonPath(containerColumn, jsonPath, returnsText: false), null);
+            return (BuildJsonPath(containerColumn, jsonPath, returnsText: false, namesQuoted), null);
 
-        var text = BuildJsonPath(containerColumn, jsonPath, returnsText: true);
+        var text = BuildJsonPath(containerColumn, jsonPath, returnsText: true, namesQuoted);
 
         return mapping switch
         {
@@ -402,21 +406,50 @@ public class NpgsqlComplexIndexMigrationsModelDiffer(
     // Mirrors NpgsqlQuerySqlGenerator.GenerateJsonPath: -> / ->> for a single step; #> / #>> for
     // more, with a '{A,B}' literal when every segment is ASCII letters and digits and an
     // ARRAY['A','B']::text[] otherwise. PostgreSQL matches an index to a query by expression, so the
-    // choice has to be the same one.
-    private static string BuildJsonPath(string containerColumn, List<string> jsonPath, bool returnsText)
+    // choice has to be the same one. namesQuoted asks for the ARRAY form whatever the names are,
+    // which is the SQL the refusal below hands over.
+    private static string BuildJsonPath(string containerColumn, List<string> jsonPath, bool returnsText, bool namesQuoted = false)
     {
         var column = Quote(containerColumn);
 
         if (jsonPath.Count == 1)
             return $"{column} {(returnsText ? "->>" : "->")} {Literal(jsonPath[0])}";
 
-        var path = jsonPath.All(segment => segment.All(char.IsAsciiLetterOrDigit))
-                       ? $"'{{{string.Join(",", jsonPath)}}}'"
+        var path = !namesQuoted && IsWrittenAsPathLiteral(jsonPath)
+                       ? PathLiteral(jsonPath)
                        : $"ARRAY[{string.Join(",", jsonPath.Select(Literal))}]::text[]";
 
         return $"{column} {(returnsText ? "#>>" : "#>")} {path}";
 
         static string Literal(string value) => $"'{value.Replace("'", "''")}'";
+    }
+
+    private static bool IsWrittenAsPathLiteral(List<string> jsonPath)
+        => jsonPath.Count > 1 && jsonPath.All(segment => segment.All(char.IsAsciiLetterOrDigit));
+
+    private static string PathLiteral(List<string> jsonPath) => $"'{{{string.Join(",", jsonPath)}}}'";
+
+    // In the path literal the names are not quoted, and PostgreSQL reads an unquoted null there, in
+    // any case, as a NULL element: #>> then returns NULL for every row. A unique index or exclusion
+    // constraint over such a member applied and enforced nothing (#219). Npgsql's queries write the
+    // same literal (npgsql/efcore.pg#4169), so the ARRAY form, which reads the member, would be an
+    // index no query of EF Core's matches, and would have to change again with Npgsql. The model
+    // being built is refused and handed that form instead; a stored model is read as it was written.
+    private void ThrowIfPathLiteralReadsNull(
+        IEntityType entityType, string propertyPath, string containerColumn, List<string> jsonPath, Func<string> namesQuoted)
+    {
+        if (!IsWrittenAsPathLiteral(jsonPath)
+         || jsonPath.Find(segment => segment.Equals("null", StringComparison.OrdinalIgnoreCase)) is not { } name
+         || IsStoredModel(entityType.Model))
+            return;
+
+        throw new InvalidOperationException(
+            $"The path '{propertyPath}' on entity '{entityType.DisplayName()}' goes through a JSON member named '{name}' in the "
+          + $"document in column '{containerColumn}'. Npgsql writes that path as {PathLiteral(jsonPath)}, and PostgreSQL reads an "
+          + $"unquoted {name} there as NULL, not as a name: the expression is NULL for every row, so a unique index or an exclusion "
+          + "constraint over it would enforce nothing, and the migration would apply (npgsql/efcore.pg#4169). Write the "
+          + $"expression by hand, with the names quoted: {namesQuoted()}. EF Core's own queries read NULL for this member as "
+          + "well, until Npgsql writes the path another way.");
     }
 
     // The path ends at a complex property rather than a scalar: the whole document, or a
@@ -425,6 +458,7 @@ public class NpgsqlComplexIndexMigrationsModelDiffer(
     // renders. Nested inside a document it is an extraction yielding jsonb rather than text.
     // A table-split complex property has no single column to stand for it, so that stays unresolved.
     private ResolvedIndexPart? ResolveComplexLeaf(
+        IEntityType           entityType,
         ITypeBase             current,
         string                name,
         string?               containerColumn,
@@ -449,6 +483,11 @@ public class NpgsqlComplexIndexMigrationsModelDiffer(
         jsonPath.Add(complexProperty.GetJsonPropertyName() ?? complexProperty.Name);
 
         var rendered = RenderedColumn(containerColumn, storeObject);
+
+        if (queryAligned)
+            ThrowIfPathLiteralReadsNull(
+                entityType, part.PropertyPath!, rendered, jsonPath, () => BuildJsonPath(rendered, jsonPath, returnsText: false, namesQuoted: true));
+
         var sql = queryAligned
                       ? BuildJsonPath(rendered, jsonPath, returnsText: false)
                       : BuildLegacyJsonExtraction(rendered, jsonPath, asText: false);

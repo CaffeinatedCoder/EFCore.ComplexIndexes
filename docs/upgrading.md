@@ -534,8 +534,10 @@ converter, or that casts a number or uses `??` in a typed filter or a typed expr
 PostgreSQL. The cast fails when your model is built, so check for it before you deploy. A `??` that
 is written differently now has its index dropped and created again by the first `migrations add`.
 One changes only a migration that changes a column's type or collation on PostgreSQL. It also asks
-you to check a database that already ran such a migration. Any other model writes no migration, and
-the snapshot stays as it is.
+you to check a database that already ran such a migration. One changes only a model on PostgreSQL
+that reads a JSON member named `null` inside a nested document: `migrations add` fails until you
+write that expression yourself. Any other model writes no migration, and the snapshot stays as it
+is.
 
 ### A path through a value converter must name the member it stores
 
@@ -711,3 +713,64 @@ Good to know:
 - **On a large table the rebuild takes time,** and the migration holds the lock of
   `ALTER COLUMN … TYPE` until it ends. PostgreSQL rebuilt these indexes inside that statement before
   too, except where it could keep the old one, as for a longer `character varying`.
+
+### A JSON member named null fails inside a nested document
+
+```csharp
+builder.ComplexProperty(x => x.Prefs, p =>
+{
+    p.ToJson("prefs");
+    p.ComplexProperty(x => x.Addr, a => a.Property(x => x.Zip).HasJsonPropertyName("null"));
+});
+
+builder.HasComplexIndex(x => x.Prefs.Addr.Zip, isUnique: true);   // fails at migrations add
+```
+
+On PostgreSQL, `migrations add` now fails (`InvalidOperationException`) when a path of two or more
+steps into a JSON document goes through a member whose JSON name is `null`, in any case. The
+package writes such a path as Npgsql's queries write it, `"prefs" #>> '{Addr,null}'`. PostgreSQL
+reads the unquoted `null` in that literal as NULL and not as a name, so the expression is NULL for
+every row. Before, the migration ran without an error, and the unique index above accepted any two
+rows with the same `Zip`.
+
+The same holds wherever you write such a path: in `HasComplexIndex` and
+`HasComplexCompositeIndex`, in a typed expression or a typed filter, in a `{Prefs.Addr.Zip}`
+placeholder, and in a filter of `HasExclusionConstraint` that reads a number, a boolean, a `Guid`
+or an enum.
+
+What you do: write the expression yourself, with the names quoted. The error message contains it:
+
+```csharp
+builder.HasExpressionIndex("\"prefs\" #>> ARRAY['Addr','null']::text[]", isUnique: true);
+```
+
+The next `migrations add` drops the index that enforced nothing and creates this one. A unique
+index fails to create over rows that are duplicates (23505), which the old index let in. Find them
+first:
+
+```sql
+SELECT prefs #>> ARRAY['Addr','null']::text[] AS value, count(*)
+FROM <table> GROUP BY 1 HAVING count(*) > 1;
+```
+
+Good to know:
+
+- **A member at the top of the document is not affected.** One step is written
+  `"prefs" ->> 'null'`, where PostgreSQL reads the name as a string.
+- **A longer name is not affected,** `nullable` or `null1` for example. Neither is a path with a
+  name that has other characters than ASCII letters and digits, such as `postal_code`: the package
+  writes that path in the `ARRAY[…]` form already.
+- **EF Core's own queries read NULL for this member too.** Npgsql writes the same literal
+  ([npgsql/efcore.pg#4169](https://github.com/npgsql/efcore.pg/issues/4169)), so
+  `Where(x => x.Prefs.Addr.Zip == "10115")` finds no row. The index you write by hand keeps the
+  values unique. A query uses it only when it has the same expression, which EF Core's does not
+  write. Giving the member another JSON name fixes the queries as well, and you then rewrite the
+  documents that are stored already.
+- **Your snapshot still works.** A snapshot that holds such an index is read as it was written, so
+  the migration that replaces the index can be scaffolded and removed. Only your current model is
+  checked.
+- **With `UseNpgsqlComplexIndexes()`,** an application with such a model also fails in
+  `EnsureCreated()`, `GenerateCreateScript()` and `Migrate()`, whose pending-model-changes check
+  runs the same code.
+- **A database you already migrated keeps the index that enforces nothing** until you change the
+  declaration. `SELECT indexdef FROM pg_indexes WHERE tablename = '<table>'` shows it.

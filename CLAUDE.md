@@ -586,6 +586,17 @@ differ let satellites resolve what the core cannot:
   nested inside the document resolves to a `jsonb` extraction. A table-split complex property
   stays unresolved: there is no single column to stand for it.
 
+  One path is refused where mirroring Npgsql would build an index that enforces nothing (#219). In
+  the `'{A,B}'` literal the names are not quoted, and PostgreSQL reads an unquoted `null` there, in
+  any case, as a NULL element: `#>>` is NULL for every row, and a unique index over the member
+  applied and took any two rows. Npgsql's query writes the same literal (npgsql/efcore.pg#4169), so
+  the `ARRAY[…]` form would be an index no query matches, and would change again with Npgsql. The
+  model being built is refused and handed that form for `HasExpressionIndex`
+  (`ThrowIfPathLiteralReadsNull`); it asks `IsStoredModel` while the part is resolved, so a
+  snapshot that holds such an index still diffs. `NpgsqlJsonNullNameTests` holds that Npgsql still
+  writes the literal and `PostgresIntegrationTests` that its query finds no row: when either fails,
+  render what Npgsql writes now and take the refusal out.
+
   **Rendering changes need `ComplexIndexAnnotations.RenderingVersion`.** Parts are resolved at diff
   time on *both* sides, so changing how a member renders produces no migration at all — both sides
   resolve alike and existing databases keep the old index forever. Every declaration writes the
