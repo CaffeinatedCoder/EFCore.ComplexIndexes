@@ -108,6 +108,50 @@ public class NpgsqlComplexIndexMigrationsModelDiffer(
         || !AnnotationValues.ValuesEqual(alter[NpgsqlAnnotations.TsVectorConfig],     alter.OldColumn[NpgsqlAnnotations.TsVectorConfig])
         || !AnnotationValues.ValuesEqual(alter[NpgsqlAnnotations.TsVectorProperties], alter.OldColumn[NpgsqlAnnotations.TsVectorProperties]);
 
+    /// <summary>
+    /// Also an <c>ALTER COLUMN</c> that changes the type or collation of a column the index's
+    /// filter or an expression of it reads (<see cref="ChangesTypeInPlace"/>). PostgreSQL rebuilds
+    /// the index from the definition it has stored, parsed again with the new type, and puts a
+    /// cast of the old one where the two no longer fit: <c>"Status" = 'Active'</c> over a column
+    /// going from <c>text</c> to <c>citext</c> stays a comparison of <c>text</c>, another condition
+    /// than a database created from the model has, and the migration applies (#221). A key or
+    /// included column is rebuilt with the new type's own operator class, so it does not count.
+    /// </summary>
+    internal override bool RequiresIndexRecreation(
+        MigrationOperation operation, IndexDescriptor index, IReadOnlySet<string> columns, IReadOnlySet<string> filterColumns)
+        => base.RequiresIndexRecreation(operation, index, columns, filterColumns)
+        || operation is AlterColumnOperation alter
+        && ChangesTypeInPlace(alter)
+        && NamesColumn(string.Join(" ", index.Parts.Where(p => p.IsExpression).Select(p => p.Value).Append(index.Filter ?? "")), alter.Name);
+
+    /// <summary>
+    /// Whether Npgsql renders the operation with <c>ALTER COLUMN … TYPE</c>: its store type or its
+    /// collation changes (<c>NpgsqlMigrationsSqlGenerator.Generate(AlterColumnOperation, …)</c>,
+    /// Npgsql 10; EF Core's differ fills <c>ColumnType</c> with the column's store type, length
+    /// and precision included). A default, the nullability, a comment or an identity option alone
+    /// is not: those are statements of their own, and PostgreSQL rebuilds no index for them. Not
+    /// an operation Npgsql renders as drop and add (<see cref="RecreatesColumn"/>), which has its
+    /// own rule.
+    /// </summary>
+    private static bool ChangesTypeInPlace(AlterColumnOperation alter)
+        => !RecreatesColumn(alter)
+        && (alter.ColumnType != alter.OldColumn.ColumnType
+         || alter.ColumnType is null && alter.ClrType != alter.OldColumn.ClrType
+         || alter.Collation != alter.OldColumn.Collation);
+
+    // The columns whose type or collation the base operations change in place, by table as the
+    // target names it.
+    private static HashSet<(string Table, string? Schema, string Column)> ColumnsRetypedInPlace(IReadOnlyList<MigrationOperation> operations)
+        => [.. operations.OfType<AlterColumnOperation>().Where(ChangesTypeInPlace).Select(o => (o.Table, o.Schema, o.Name))];
+
+    // Whether SQL names the column: the text holds its name. An over-approximation, as
+    // ColumnsNamedIn is, and one step wider, since nothing here is parsed either: PostgreSQL folds
+    // an unquoted identifier to lower case, so a name that is all lower case is found in any case
+    // (STATUS and Status read the column "status"). A needless match costs a needless rebuild.
+    private static bool NamesColumn(string sql, string column)
+        => sql.Contains(column, StringComparison.Ordinal)
+        || column == column.ToLowerInvariant() && sql.Contains(column, StringComparison.OrdinalIgnoreCase);
+
     // The columns the base operations drop and add again, by table as the target names it.
     private static HashSet<(string Table, string? Schema, string Column)> RecreatedColumns(IReadOnlyList<MigrationOperation> operations)
         => [.. operations.OfType<AlterColumnOperation>().Where(RecreatesColumn).Select(o => (o.Table, o.Schema, o.Name))];
@@ -1048,13 +1092,24 @@ public class NpgsqlComplexIndexMigrationsModelDiffer(
 
         var pendingAdds = targetConstraints.Where(tgt => !normalizedSource.ContainsKey(tgt)).ToList();
 
-        // A column the base operations drop and add again takes the constraint with it (#184).
+        // A column the base operations drop and add again takes the constraint with it (#184). A
+        // column whose type they change in place leaves it, rebuilt from its stored definition
+        // with a cast of the old type wherever the filter or an expression element reads the
+        // column: another condition than the model's (#221). A plain column element is rebuilt
+        // with the new type's own operator, as an index key is.
         var recreated = RecreatedColumns(operations);
+        var retyped   = ColumnsRetypedInPlace(operations);
         bool InTheWay(ExclusionDescriptor constraint)
-            => target is not null
-            && ReadsAnyOf(target, recreated, constraint.Table, constraint.Schema,
-                                    constraint.Parts.Where(p => !p.IsExpression).Select(p => p.Value),
-                                    string.Join(" ", constraint.Parts.Where(p => p.IsExpression).Select(p => p.Value).Append(constraint.Filter ?? "")));
+        {
+            if (target is null)
+                return false;
+
+            var sql = string.Join(" ", constraint.Parts.Where(p => p.IsExpression).Select(p => p.Value).Append(constraint.Filter ?? ""));
+
+            return ReadsAnyOf(target, recreated, constraint.Table, constraint.Schema,
+                              constraint.Parts.Where(p => !p.IsExpression).Select(p => p.Value), sql)
+                || retyped.Any(c => c.Table == constraint.Table && c.Schema == constraint.Schema && NamesColumn(sql, c.Column));
+        }
 
         // A drop/add pair identical except for the name — typically a default-named constraint on a
         // renamed table — becomes RENAME CONSTRAINT: a catalog update instead of a gist rebuild.

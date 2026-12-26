@@ -529,10 +529,11 @@ or fixed length, and a computed column's expression.
 
 ## Changed answers in 5.7.0
 
-These change only a model that names a member of a value object stored through a value converter,
-or that casts a number in a typed filter or a typed expression index on PostgreSQL. Any other model
-writes no migration, and the snapshot stays as it is. The second one fails when your model is built,
-so check for it before you deploy.
+Two of these change only a model that names a member of a value object stored through a value
+converter, or that casts a number in a typed filter or a typed expression index on PostgreSQL. The
+cast fails when your model is built, so check for it before you deploy. One changes only a migration
+that changes a column's type or collation on PostgreSQL. It also asks you to check a database that
+already ran such a migration. Any other model writes no migration, and the snapshot stays as it is.
 
 ### A path through a value converter must name the member it stores
 
@@ -602,3 +603,60 @@ Good to know:
   `migrations add` drops such an index and creates it with the corrected condition.
 - **A database you already migrated keeps the old condition** until you change the declaration.
   `SELECT indexdef FROM pg_indexes WHERE tablename = '<table>'` shows it.
+
+### A changed column type keeps the condition you declared
+
+```csharp
+builder.Property(x => x.Status).HasColumnType("citext");   // was "text"
+
+builder.HasComplexIndex(x => x.Handle, x => x.Status == "Active", isUnique: true);
+```
+
+On PostgreSQL, when you change a column's type or collation, the migration now drops the complex
+indexes and exclusion constraints whose filter or expression reads that column, and creates them
+again after the change. Before, the migration changed the column and left them in place. PostgreSQL
+then rebuilt each one from the definition it had stored, and put a cast of the old type where the
+new one did not fit. For the index above it kept `WHERE (("Status")::text = 'Active'::text)`, where
+a new database has `WHERE ("Status" = 'Active'::citext)`. The migrated database accepted
+`('ada', 'Active')` and then `('ada', 'active')`. A new one rejects the second row (23505, or 23P01
+for an exclusion constraint). The migration ran without an error.
+
+The first `migrations add` after the upgrade writes nothing for this, because your model did not
+change. A database that already ran such a migration keeps the old condition. Check the tables
+where you changed a column's type under a filter or an expression:
+
+```sql
+SELECT indexname, indexdef FROM pg_indexes WHERE tablename = '<table>';
+SELECT conname, pg_get_constraintdef(oid) FROM pg_constraint WHERE conrelid = '<table>'::regclass AND contype = 'x';
+```
+
+`indexdef` is what `pg_get_indexdef` returns. Look for a cast to the type the column had before:
+`("Status")::text` on a column that is `citext` now, or `('Active'::citext)::text` after a change
+back. To be sure, run the same queries on a database you create from your model and compare.
+
+What you do for an index or constraint that differs: drop it and create it again in a new migration
+with `migrationBuilder.Sql(…)`. Take the statements from the script `GenerateCreateScript()` writes
+with `UseNpgsqlComplexIndexes()`. A unique index fails to create over rows that are duplicates under
+the new condition (23505), and an exclusion constraint over rows that conflict (23P01). Find and fix
+those rows first.
+
+Good to know:
+
+- **A migration that changes such a column can now fail over your rows.** The index or constraint is
+  created with the new condition, and PostgreSQL rejects it over rows that break it (23505, 23P01).
+  Before, the migration ran and the rows stayed.
+- **A changed length or precision counts as a changed type,** `character varying(20)` to
+  `character varying(50)` for example. Npgsql writes it as the same `ALTER COLUMN … TYPE`.
+- **A default or nullability change alone rebuilds nothing.**
+- **An index that has the column only as a key or in `IncludeProperties(…)` stays in place,** and
+  so does an exclusion constraint that has it only as a plain element. PostgreSQL rebuilds those
+  with the new type's own comparison.
+- **SQL you wrote as a string counts when it names the column.** The package looks for the column's
+  name in a filter or expression you wrote by hand. For a column whose name is all lower case it
+  ignores case, since PostgreSQL reads an unquoted `STATUS` as `status`.
+- **An index declared with `IsCreatedConcurrently()` is created concurrently again,** outside the
+  migration's transaction. Until that build ends the index is not there, so a unique one rejects no
+  duplicates in that time.
+- **On a large table the rebuild takes time,** and the migration holds the lock of
+  `ALTER COLUMN … TYPE` until it ends. PostgreSQL rebuilt these indexes inside that statement before
+  too, except where it could keep the old one, as for a longer `character varying`.

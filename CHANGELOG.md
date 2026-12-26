@@ -17,12 +17,13 @@ upgrade does is in [docs/upgrading.md](docs/upgrading.md), and
 
 ## [5.7.0] — 2026-10-23
 
-Declarations that built another index than they said now fail where you declare them or at `migrations add`: [Changed answers in 5.7.0](https://github.com/CaffeinatedCoder/EFCore.ComplexIndexes/blob/main/docs/upgrading.md#changed-answers-in-570).
+Declarations that built another index than they said now fail where you declare them or at `migrations add`, and on PostgreSQL a changed column type keeps the condition you declared: [Changed answers in 5.7.0](https://github.com/CaffeinatedCoder/EFCore.ComplexIndexes/blob/main/docs/upgrading.md#changed-answers-in-570).
 
 ### Changed answers
 
 - Indexes: a path through a value converter must name the member the converter stores. `x => x.Email.Domain` fails at `migrations add` where the converter stores `Email.Value`, in an index, a filter, an `IncludeProperties(…)` entry or an exclusion element. It resolved to the whole column, so a unique index per domain was built per address ([#215](https://github.com/CaffeinatedCoder/EFCore.ComplexIndexes/issues/215), [Upgrading](https://github.com/CaffeinatedCoder/EFCore.ComplexIndexes/blob/main/docs/upgrading.md#a-path-through-a-value-converter-must-name-the-member-it-stores)).
 - Filters: on PostgreSQL, a cast that can change a number, `(int)x.Amount == 2` for example, throws where you declare a typed filter or a typed expression index, and a cast of a captured value is applied before the value is written. The cast was left out, so the index held other rows than the lambda ([#217](https://github.com/CaffeinatedCoder/EFCore.ComplexIndexes/issues/217), [Upgrading](https://github.com/CaffeinatedCoder/EFCore.ComplexIndexes/blob/main/docs/upgrading.md#a-cast-that-can-change-a-number-fails-in-a-typed-filter-or-expression)).
+- Migrations: on PostgreSQL, a migration that changes a column's type or collation drops the complex indexes and exclusion constraints whose filter or expression reads the column, and creates them again after the change. They stayed in place, and PostgreSQL kept a condition of the old type, so the database enforced other rows than the model declares ([#221](https://github.com/CaffeinatedCoder/EFCore.ComplexIndexes/issues/221), [Upgrading](https://github.com/CaffeinatedCoder/EFCore.ComplexIndexes/blob/main/docs/upgrading.md#a-changed-column-type-keeps-the-condition-you-declared)).
 
 ### Fixed
 
