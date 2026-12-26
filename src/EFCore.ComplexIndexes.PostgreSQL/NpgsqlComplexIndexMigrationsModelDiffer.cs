@@ -454,8 +454,10 @@ public class NpgsqlComplexIndexMigrationsModelDiffer(
             operations = withExtension;
         }
 
-        // Last, so the per-kind checks before it keep their own messages.
-        ValidateNamesAcrossKinds(target);
+        // Last, so the per-kind checks before it keep their own messages. Not of a stored model,
+        // which Down and migrations remove hand over as the target (IsStoredModel).
+        if (!IsStoredModel(target))
+            ValidateNamesAcrossKinds(target);
 
         return operations;
     }
@@ -729,8 +731,8 @@ public class NpgsqlComplexIndexMigrationsModelDiffer(
         var sourceForeignKeys = ResolveSource(operations, () => BuildForeignKeyDescriptors(source, typeMappingSource, sourceConstraints));
         var targetForeignKeys = BuildForeignKeyDescriptors(target, typeMappingSource, targetConstraints);
 
-        // Target only — the source is history.
-        if (target is not null)
+        // The model being built only — the source is history, and so is a stored target.
+        if (target is not null && !IsStoredModel(target))
         {
             foreach (var constraint in targetConstraints)
                 ThrowIfIdentifierTooLong(target.Model, constraint.Name, "temporal constraint", constraint.Table, "name");
@@ -1000,18 +1002,19 @@ public class NpgsqlComplexIndexMigrationsModelDiffer(
         var sourceConstraints = ResolveSource(operations, () => BuildExclusionDescriptors(source));
         var targetConstraints = BuildExclusionDescriptors(target);
 
-        // Target only — a snapshot that already contains a collision, or a filter refused since it
-        // was scaffolded, must stay diffable.
-        ValidateUniqueExclusionNames(targetConstraints);
-
-        foreach (var constraint in targetConstraints)
+        // The model being built only — a snapshot that already contains a collision, or a filter
+        // refused since it was scaffolded, must stay diffable, as the source of Up and as the
+        // target of Down (IsStoredModel).
+        if (target is not null && !IsStoredModel(target))
         {
-            if (constraint.FilterRefusal is { } refusal)
-                throw new InvalidOperationException(refusal);
-        }
+            ValidateUniqueExclusionNames(targetConstraints);
 
-        if (target is not null)
-        {
+            foreach (var constraint in targetConstraints)
+            {
+                if (constraint.FilterRefusal is { } refusal)
+                    throw new InvalidOperationException(refusal);
+            }
+
             foreach (var constraint in targetConstraints)
                 ThrowIfIdentifierTooLong(target.Model, constraint.Name, "exclusion constraint", constraint.Table, "name");
         }
@@ -1283,7 +1286,8 @@ public class NpgsqlComplexIndexMigrationsModelDiffer(
             var tables = DeclarationTables(entityType);
             if (tables.Count == 0)
             {
-                ThrowIfDeclaredOnUnmappedType(entityType, "exclusion constraints");
+                if (!IsStoredModel(model))
+                    ThrowIfDeclaredOnUnmappedType(entityType, "exclusion constraints");
                 continue;
             }
 
@@ -1428,7 +1432,8 @@ public class NpgsqlComplexIndexMigrationsModelDiffer(
             var tables = DeclarationTables(entityType);
             if (tables.Count == 0)
             {
-                ThrowIfDeclaredOnUnmappedType(entityType, "temporal constraints");
+                if (!IsStoredModel(model))
+                    ThrowIfDeclaredOnUnmappedType(entityType, "temporal constraints");
                 continue;
             }
 
@@ -1515,7 +1520,8 @@ public class NpgsqlComplexIndexMigrationsModelDiffer(
             var dependentTables = DeclarationTables(declaringType);
             if (dependentTables.Count == 0)
             {
-                ThrowIfDeclaredOnUnmappedType(declaringType, "temporal foreign keys");
+                if (!IsStoredModel(model))
+                    ThrowIfDeclaredOnUnmappedType(declaringType, "temporal foreign keys");
                 continue;
             }
 

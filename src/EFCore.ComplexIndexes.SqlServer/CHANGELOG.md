@@ -6,7 +6,10 @@ covers all three packages, which share one version number and release together.
 
 ## [5.6.1] — 2026-10-23
 
-No change in this package.
+### Fixed
+
+- Migrations: the migration that corrects a model this version refuses can be scaffolded, and removed again. `migrations add` failed on its way back and `migrations remove` failed outright, with the refusal the corrected model had already answered, because both read the snapshot as the model being built ([#220](https://github.com/CaffeinatedCoder/EFCore.ComplexIndexes/issues/220)).
+- Migrations: a snapshot that holds an index or a constraint on a type mapped to no table is read as declaring nothing there, as it did when it was scaffolded. Every `migrations add` failed on it, whatever the model declared ([#220](https://github.com/CaffeinatedCoder/EFCore.ComplexIndexes/issues/220)).
 
 ## [5.6.0] — 2026-10-23
 

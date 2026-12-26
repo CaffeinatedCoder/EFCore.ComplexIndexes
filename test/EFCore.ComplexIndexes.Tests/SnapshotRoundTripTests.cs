@@ -52,61 +52,7 @@ public class SnapshotRoundTripTests
     private static IRelationalModel BuildModelViaSnapshot<TContext>(Func<string, string>? editSnapshot = null, bool sqlServer = false) where TContext : DbContext
     {
         using var context = CreateContext<TContext>(sqlServer);
-
-        var designServices = new ServiceCollection();
-        designServices.AddEntityFrameworkDesignTimeServices();
-        if (sqlServer)
-            new SqlServerDesignTimeServices().ConfigureDesignTimeServices(designServices);
-        else
-            new NpgsqlDesignTimeServices().ConfigureDesignTimeServices(designServices);
-        designServices.AddDbContextDesignTimeServices(context);
-
-        using var designProvider = designServices.BuildServiceProvider();
-
-        var code = designProvider.GetRequiredService<IMigrationsCodeGenerator>().GenerateSnapshot(
-            modelSnapshotNamespace: "EFCore.ComplexIndexes.Tests.Generated",
-            contextType: typeof(TContext),
-            modelSnapshotName: "RoundTripSnapshot",
-            model: context.GetService<IDesignTimeModel>().Model);
-
-        var snapshot = CompileSnapshot(editSnapshot?.Invoke(code) ?? code);
-
-        var model = designProvider.GetRequiredService<IModelRuntimeInitializer>()
-                                  .Initialize(snapshot.Model, designTime: true, validationLogger: null);
-
-        return model.GetRelationalModel();
-    }
-
-    private static ModelSnapshot CompileSnapshot(string code)
-    {
-        var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
-                        .Split(Path.PathSeparator)
-                        .Concat(AppDomain.CurrentDomain.GetAssemblies()
-                                         .Where(a => !a.IsDynamic && !string.IsNullOrEmpty(a.Location))
-                                         .Select(a => a.Location))
-                        .Distinct()
-                        .Select(path => (MetadataReference)MetadataReference.CreateFromFile(path))
-                        .ToList();
-
-        var compilation = CSharpCompilation.Create(
-            "SnapshotRoundTrip.Generated",
-            [CSharpSyntaxTree.ParseText(code)],
-            references,
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
-
-        using var stream = new MemoryStream();
-        var result = compilation.Emit(stream);
-
-        if (!result.Success)
-        {
-            var errors = string.Join("\n", result.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error));
-            Assert.Fail($"Generated snapshot failed to compile:\n{errors}\n--- generated code ---\n{code}");
-        }
-
-        var assembly     = Assembly.Load(stream.ToArray());
-        var snapshotType = assembly.GetTypes().Single(t => typeof(ModelSnapshot).IsAssignableFrom(t));
-
-        return (ModelSnapshot)Activator.CreateInstance(snapshotType)!;
+        return SnapshotHarness.StoredModel(context, editSnapshot);
     }
 
     private static IRelationalModel BuildLiveModel<TContext>(bool sqlServer = false) where TContext : DbContext
