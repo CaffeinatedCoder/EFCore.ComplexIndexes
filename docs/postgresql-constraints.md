@@ -221,6 +221,10 @@ The filter takes the same `{Property.Path}` placeholders as a complex index filt
 `filter: "{RevokedAt} IS NULL"` becomes `WHERE ("revoked_at" IS NULL)`, whatever `HasColumnName` set.
 JSON members become JSON reads, and a path that names no property makes `migrations add` fail.
 
+A column name you write yourself, in a filter or in a `WithExpression(…)` element, does not follow a
+column rename. A selector, a placeholder and a lambda do:
+[Rename a column the SQL names](postgresql-indexes.md#rename-a-column-the-sql-names).
+
 You can also write the filter as a lambda. The overload with keys and a period takes a predicate in
 place of the string, and the builder has `HasFilter(x => x.RevokedAt == null)`. The lambda can use
 what [typed filters](postgresql-indexes.md#typed-filters) support.

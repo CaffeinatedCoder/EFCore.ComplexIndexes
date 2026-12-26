@@ -28,6 +28,7 @@ Declarations that built another index than they said now fail where you declare 
 
 - Migrations: the migration that corrects a model this version refuses can be scaffolded, and removed again. `migrations add` failed on its way back and `migrations remove` failed outright, with the refusal the corrected model had already answered, because both read the snapshot as the model being built ([#220](https://github.com/CaffeinatedCoder/EFCore.ComplexIndexes/issues/220)).
 - Migrations: a snapshot that holds an index or a constraint on a type mapped to no table is read as declaring nothing there, as it did when it was scaffolded. Every `migrations add` failed on it, whatever the model declared ([#220](https://github.com/CaffeinatedCoder/EFCore.ComplexIndexes/issues/220)).
+- Docs: the PostgreSQL guides say that SQL you write as a string does not follow a column rename, and that a typed lambda or a `{Property}` placeholder does ([Rename a column the SQL names](https://github.com/CaffeinatedCoder/EFCore.ComplexIndexes/blob/main/docs/postgresql-indexes.md#rename-a-column-the-sql-names), [#222](https://github.com/CaffeinatedCoder/EFCore.ComplexIndexes/issues/222)).
 
 ## [5.6.0] — 2026-10-23
 
