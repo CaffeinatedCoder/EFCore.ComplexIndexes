@@ -182,7 +182,9 @@ The lambda can use a small set of operations on purpose:
 - **Members:** `string.Length`, and `.Value` and `.HasValue` on a nullable.
 - **Operators:** string concatenation (`+`) and null coalescing (`??`). An operand of `+` that can be
   null is wrapped in `coalesce(…, '')`, so null counts as an empty string, as in C# and EF Core's
-  queries.
+  queries. A chain of `??` is one `coalesce` with every operand, and it ends at the first operand
+  that cannot be null, as in EF Core's queries: `x.Nick ?? x.First ?? x.Last` is
+  `coalesce("Nick", "First", "Last")`, and `x.Last ?? "x"` is `"Last"` when `Last` cannot be null.
 - **Constants.** A captured variable is evaluated and written into the SQL, formatted with the
   invariant culture.
 - **Number conversions.** The conversions the compiler adds, as in `x.Count == 5L`, are left out. A

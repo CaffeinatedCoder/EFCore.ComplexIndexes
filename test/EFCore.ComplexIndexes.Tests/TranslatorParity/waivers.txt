@@ -78,6 +78,27 @@ same: Concatenation with a value that is not a string
     - filter: x => !(x.Doc.NStr + x.Chr == "{it's}")
     - filter: x => !(x.Doc.NStr + x.Chr != "{it's}")
 
+same: A widening between two ??
+    In x.NLong ?? x.NInt ?? x.Int the inner ?? is an int that C# widens to long. EF Core writes the
+    widening as a cast, COALESCE("NLong", COALESCE("NInt", "Int")::bigint), so the inner call stays a
+    call of its own. The translator leaves out the conversions the compiler adds and keeps the inner
+    call, and PostgreSQL's parser adds the same cast when it finds the common type of COALESCE's
+    arguments, so both build one tree. The live sweep builds an index on the package's expression and
+    checks EF Core's query uses it.
+    - expression: x => (x.NLong ?? x.NInt ?? x.Int)
+    - filter: x => (x.NLong ?? x.NInt ?? x.Int) == 5L
+    - filter: x => (x.NLong ?? x.NInt ?? x.Int) != 5L
+    - filter: x => (x.NLong ?? x.NInt ?? x.Int) < 5L
+    - filter: x => (x.NLong ?? x.NInt ?? x.Int) <= 5L
+    - filter: x => (x.NLong ?? x.NInt ?? x.Int) > 5L
+    - filter: x => (x.NLong ?? x.NInt ?? x.Int) >= 5L
+    - filter: x => !((x.NLong ?? x.NInt ?? x.Int) == 5L)
+    - filter: x => !((x.NLong ?? x.NInt ?? x.Int) != 5L)
+    - filter: x => !((x.NLong ?? x.NInt ?? x.Int) < 5L)
+    - filter: x => !((x.NLong ?? x.NInt ?? x.Int) <= 5L)
+    - filter: x => !((x.NLong ?? x.NInt ?? x.Int) > 5L)
+    - filter: x => !((x.NLong ?? x.NInt ?? x.Int) >= 5L)
+
 unchecked: Concatenation with a ulong
     EF Core maps ulong to numeric(20,0) and writes the value as 5.0, so its query concatenates '5.0'
     where C# and the package write '5'. The package keeps C#'s answer.
@@ -208,6 +229,37 @@ unchecked: Members of a value object mapped through a converter
     - filter: x => !(x.Email.Value + x.NInt != "{it's}")
     - filter: x => !(x.Email.Value + x.Chr == "{it's}")
     - filter: x => !(x.Email.Value + x.Chr != "{it's}")
+
+unchecked: The same JSON member twice in a ??
+    EF Core leaves out an operand of ?? it already has, so x.NStr ?? x.NStr is "NStr" alone, and the
+    translator does the same by comparing the operands' SQL (#218). EF Core 10 does not find two reads
+    of one member of a ToJson() document equal: JsonScalarExpression hashes its path as a list
+    reference, and the operands go through Distinct(). Its query keeps both, COALESCE(m, m). The
+    translator cannot see that a path is a JSON member, and writes the member once here too. The two
+    answer alike, and an index on the member alone does not serve EF Core's COALESCE(m, m).
+    - expression: x => (x.Doc.NStr ?? x.Doc.NStr)
+    - expression: x => (x.Doc.NInt ?? x.Doc.NInt)
+    - expression: x => (x.Doc.NBool ?? x.Doc.NBool)
+    - filter: x => (x.Doc.NStr ?? x.Doc.NStr) == "{it's}"
+    - filter: x => (x.Doc.NStr ?? x.Doc.NStr) != "{it's}"
+    - filter: x => (x.Doc.NInt ?? x.Doc.NInt) == 5
+    - filter: x => (x.Doc.NInt ?? x.Doc.NInt) != 5
+    - filter: x => (x.Doc.NInt ?? x.Doc.NInt) < 5
+    - filter: x => (x.Doc.NInt ?? x.Doc.NInt) <= 5
+    - filter: x => (x.Doc.NInt ?? x.Doc.NInt) > 5
+    - filter: x => (x.Doc.NInt ?? x.Doc.NInt) >= 5
+    - filter: x => (x.Doc.NBool ?? x.Doc.NBool) == true
+    - filter: x => (x.Doc.NBool ?? x.Doc.NBool) != true
+    - filter: x => !((x.Doc.NStr ?? x.Doc.NStr) == "{it's}")
+    - filter: x => !((x.Doc.NStr ?? x.Doc.NStr) != "{it's}")
+    - filter: x => !((x.Doc.NInt ?? x.Doc.NInt) == 5)
+    - filter: x => !((x.Doc.NInt ?? x.Doc.NInt) != 5)
+    - filter: x => !((x.Doc.NInt ?? x.Doc.NInt) < 5)
+    - filter: x => !((x.Doc.NInt ?? x.Doc.NInt) <= 5)
+    - filter: x => !((x.Doc.NInt ?? x.Doc.NInt) > 5)
+    - filter: x => !((x.Doc.NInt ?? x.Doc.NInt) >= 5)
+    - filter: x => !((x.Doc.NBool ?? x.Doc.NBool) == true)
+    - filter: x => !((x.Doc.NBool ?? x.Doc.NBool) != true)
 
 unchecked: Date and time JSON members in an expression
     A date or time member of a ToJson() document renders as text, not as EF Core's

@@ -240,6 +240,42 @@ internal static class ParityCatalogue
                     if (underlying == typeof(string))
                         yield return new Value($"({operand.Path} ?? x.NStr2)", typeof(string), true, "",
                                                Set($"shape:{operand.Shape}", $"operator:{op}"), Identity: false);
+
+                    // The same operand twice is the operand alone to EF Core, in a chain too (#218).
+                    yield return new Value($"({operand.Path} ?? {operand.Path})", operand.Type, true, "",
+                                           Set($"shape:{operand.Shape}", $"operator:{op}"), Identity: false);
+
+                    // A chain is one call with every operand, whichever way it is nested, and ends
+                    // at the first operand that cannot be null. The third row is three operands that
+                    // can all be null over x.Doc.NStr, and x.NStr a second time over x.NStr.
+                    if (underlying == typeof(string))
+                        foreach (var (text, nullable) in new[]
+                                 {
+                                     ($"({operand.Path} ?? x.NStr2 ?? x.Str2)", false),
+                                     ($"(({operand.Path} ?? x.NStr2) ?? x.Str2)", false),
+                                     ($"({operand.Path} ?? x.NStr2 ?? x.NStr)", true),
+                                     ($"({operand.Path} ?? x.Str2 ?? x.NStr2)", false),
+                                 })
+                            yield return new Value(text, typeof(string), nullable, "", Set($"shape:{operand.Shape}", $"operator:{op}"), Identity: false);
+
+                    // A widening between two ?? is a cast in EF Core's query, and the inner call
+                    // stays a call of its own there.
+                    if (operand.Type == typeof(long?))
+                        yield return new Value($"({operand.Path} ?? x.NInt ?? x.Int)", typeof(long), false, "",
+                                               Set($"shape:{operand.Shape}", $"operator:{op}"), Identity: false);
+                    break;
+
+                // Over an operand that cannot be null a ?? is the operand, and so is one over a
+                // concatenation, which is never null. Only a reference type can stand there in C#.
+                // A member of a converted value object is left out: EF Core has no query for it.
+                case ExpressionType.Coalesce when operand.Type == typeof(string) && operand.Shape != "converter":
+                    foreach (var text in new[]
+                             {
+                                 $"({operand.Path} ?? \"x\")",
+                                 $"({operand.Path} ?? x.NStr2)",
+                                 $"(({operand.Path} + x.NStr2) ?? x.Str2)",
+                             })
+                        yield return new Value(text, typeof(string), false, "", Set($"shape:{operand.Shape}", $"operator:{op}"), Identity: false);
                     break;
             }
         }

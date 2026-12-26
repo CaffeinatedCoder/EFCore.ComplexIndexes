@@ -529,11 +529,13 @@ or fixed length, and a computed column's expression.
 
 ## Changed answers in 5.7.0
 
-Two of these change only a model that names a member of a value object stored through a value
-converter, or that casts a number in a typed filter or a typed expression index on PostgreSQL. The
-cast fails when your model is built, so check for it before you deploy. One changes only a migration
-that changes a column's type or collation on PostgreSQL. It also asks you to check a database that
-already ran such a migration. Any other model writes no migration, and the snapshot stays as it is.
+Three of these change only a model that names a member of a value object stored through a value
+converter, or that casts a number or uses `??` in a typed filter or a typed expression index on
+PostgreSQL. The cast fails when your model is built, so check for it before you deploy. A `??` that
+is written differently now has its index dropped and created again by the first `migrations add`.
+One changes only a migration that changes a column's type or collation on PostgreSQL. It also asks
+you to check a database that already ran such a migration. Any other model writes no migration, and
+the snapshot stays as it is.
 
 ### A path through a value converter must name the member it stores
 
@@ -603,6 +605,55 @@ Good to know:
   `migrations add` drops such an index and creates it with the corrected condition.
 - **A database you already migrated keeps the old condition** until you change the declaration.
   `SELECT indexdef FROM pg_indexes WHERE tablename = '<table>'` shows it.
+
+### Null coalescing renders as EF Core's queries
+
+```csharp
+builder.HasExpressionIndex(x => x.Nick ?? x.First ?? x.Last);
+// was: CREATE INDEX ... ON people ((coalesce("Nick", coalesce("First", "Last"))));
+// is:  CREATE INDEX ... ON people ((coalesce("Nick", "First", "Last")));
+```
+
+On PostgreSQL, a typed expression index or a typed filter now writes `??` the way EF Core's query
+writes the same lambda. PostgreSQL uses an expression index only for a query with the same
+expression. Until now such an index was built and kept up to date, and no query EF Core writes used
+it.
+
+| Lambda | Was | Is |
+|---|---|---|
+| `x.Nick ?? x.First ?? x.Last` | `coalesce("Nick", coalesce("First", "Last"))` | `coalesce("Nick", "First", "Last")` |
+| `x.Last ?? "x"`, where `Last` cannot be null | `coalesce("Last", 'x')` | `"Last"` |
+| `x.First ?? x.First` | `coalesce("First", "First")` | `"First"` |
+
+A chain is one `coalesce` with every operand, however you nest it. It ends at the first operand
+that cannot be null: a property that is not nullable, a constant, or a concatenation. The operands
+after that one are left out, and a `??` whose first operand cannot be null is that operand alone.
+An operand you write twice is written once.
+
+The first `migrations add` after the upgrade drops and re-creates each typed expression index whose
+lambda has one of these shapes, and each index and exclusion constraint whose typed filter has one.
+You change nothing in your model. The old and the new SQL give the same value for every row, so a
+unique index or an exclusion constraint accepts the same rows as before, and the migration does not
+fail on your data.
+
+Good to know:
+
+- **A `??` of two different operands that can both be null stays as it is.** `x.Nick ?? x.First` is
+  `coalesce("Nick", "First")` as before, and writes no migration.
+- **A concatenation is never null.** `(x.Last + x.Nick) ?? x.First` is now the concatenation alone,
+  `("Last" || coalesce("Nick", ''))`. It was wrapped in a `coalesce` with `"First"`.
+- **A typed filter tests the operands that are written.** `(x.Nick ?? x.First ?? x.Other) != "a"`
+  adds `OR ("Nick" IS NULL AND "First" IS NULL AND "Other" IS NULL)`, and
+  `(x.Last ?? x.Nick) != "a"` is `"Last" <> 'a'`.
+- **A captured variable that holds null gives way on the left of `??`.** With `string? none = null`,
+  `none ?? x.Nick` is `"Nick"`, where it was `coalesce(NULL, "Nick")`.
+- **"Cannot be null" is what your C# says:** a non-nullable value type, or a reference type
+  annotated non-nullable. EF Core's query goes by the column, so the two differ where you configured
+  a column against its C# type, with `IsRequired()` on a `string?` for example.
+- **The same member of a `ToJson()` document twice is written once too.** EF Core 10 writes it twice
+  in its query, `coalesce(m, m)`, so that query does not use the index. Write the member once.
+- **A database you already migrated keeps the old index** until you apply the new migration.
+  `SELECT indexdef FROM pg_indexes WHERE tablename = '<table>'` shows what each index is built on.
 
 ### A changed column type keeps the condition you declared
 
