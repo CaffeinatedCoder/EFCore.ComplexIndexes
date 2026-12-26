@@ -15,7 +15,13 @@ to do about it, and a link to the guide with the detail. What the first `migrati
 upgrade does is in [docs/upgrading.md](docs/upgrading.md), and
 [CONTRIBUTING.md](CONTRIBUTING.md#changelog) has the rules.
 
-## [5.6.1] — 2026-10-23
+## [5.7.0] — 2026-10-23
+
+A path through a value converter has to name the member the converter stores: [Changed answers in 5.7.0](https://github.com/CaffeinatedCoder/EFCore.ComplexIndexes/blob/main/docs/upgrading.md#changed-answers-in-570).
+
+### Changed answers
+
+- Indexes: a path through a value converter must name the member the converter stores. `x => x.Email.Domain` fails at `migrations add` where the converter stores `Email.Value`, in an index, a filter, an `IncludeProperties(…)` entry or an exclusion element. It resolved to the whole column, so a unique index per domain was built per address ([#215](https://github.com/CaffeinatedCoder/EFCore.ComplexIndexes/issues/215), [Upgrading](https://github.com/CaffeinatedCoder/EFCore.ComplexIndexes/blob/main/docs/upgrading.md#a-path-through-a-value-converter-must-name-the-member-it-stores)).
 
 ### Fixed
 
@@ -255,7 +261,7 @@ Eleven fixes from a review of 5.0.1. The first three were migrations that scaffo
 - Expression indexes: descending parts render `DESC`, declared with `ExpressionIndexBuilder.Descending()`.
 - Migrations: the drops of complex indexes run before the base operations, so moving an index between `HasIndex` and a complex declaration under one name applies.
 
-[5.6.1]: https://github.com/CaffeinatedCoder/EFCore.ComplexIndexes/releases/tag/v5.6.1
+[5.7.0]: https://github.com/CaffeinatedCoder/EFCore.ComplexIndexes/releases/tag/v5.7.0
 [5.6.0]: https://github.com/CaffeinatedCoder/EFCore.ComplexIndexes/releases/tag/v5.6.0
 [5.5.0]: https://github.com/CaffeinatedCoder/EFCore.ComplexIndexes/releases/tag/v5.5.0
 [5.4.1]: https://github.com/CaffeinatedCoder/EFCore.ComplexIndexes/releases/tag/v5.4.1

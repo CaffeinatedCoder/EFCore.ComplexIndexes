@@ -171,8 +171,10 @@ you to the raw-SQL overload. That includes any other member of a scalar type, su
 `CreatedAt.Year`, which is not a mapped property.
 
 Paths also reach through a value converter. When `Email` is a value object stored in one column,
-`x => x.Email.Value.ToLower()` maps `Email.Value` to that column. This works when `Value` has the
-converter's provider type, since then the column holds exactly that member.
+`x => x.Email.Value.ToLower()` maps `Email.Value` to that column. This works when `Value` is the
+member the converter stores, as in `HasConversion(e => e.Value, v => new(v))`, since then the column
+holds exactly that member. Any other member, `x => x.Email.Domain.ToLower()` for example, fails at
+`migrations add`.
 
 Filters take the same placeholders. `filter: "{DeletedAt} IS NULL"` or `"{Payload.Kind} = 'invoice'"`
 becomes the column, or the JSON read, when you run `migrations add`, and the migration contains the

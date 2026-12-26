@@ -13,7 +13,7 @@ namespace EFCore.ComplexIndexes.Tests;
 /// What a differ refuses of a model, it refuses of the model being built, never of one a project has
 /// stored. EF Core hands the differ a stored model on both sides: the snapshot is the source of Up
 /// and the <em>target</em> of Down (<c>MigrationsScaffolder.ScaffoldMigration</c>), and
-/// <c>migrations remove</c> compares two stored models. Until 5.6.1 every "target only" check ran on
+/// <c>migrations remove</c> compares two stored models. Until 5.7.0 every "target only" check ran on
 /// whatever stood as the target, so a project whose snapshot held something a later version refuses
 /// could not scaffold the migration that takes it out (#220).
 /// </summary>
@@ -41,6 +41,9 @@ public class StoredModelRefusalTests
         Case<OtherProvidersOption>(Db.SqlServer, "carries the PostgreSQL annotation"),
         Case<TwoClusteredIndexes>(Db.SqlServer, "clustered"),
         Case<SatelliteOptionUnderTheCoreDiffer>(Db.CoreOverNpgsql, "provider-agnostic core differ"),
+        Case<MemberTheConverterDoesNotStore>(Db.Sqlite, "stores 'Value'"),
+        Case<MemberTheConverterDoesNotStore>(Db.Npgsql, "stores 'Value'"),
+        Case<MemberTheConverterDoesNotStore>(Db.SqlServer, "stores 'Value'"),
         Case<LeadingDateMember>(Db.Npgsql, "starts with the JSON member"),
         Case<IncludedColumnThatIsNone>(Db.Npgsql, "neither a property path of the entity nor a column"),
         Case<IndexOnATypeWithoutATable>(Db.Sqlite, "is not mapped to a table"),
@@ -249,6 +252,42 @@ internal class StoredStay
     public DateTime              CreatedAt { get; set; }
     public NpgsqlRange<DateOnly> Period    { get; set; }
     public StoredProfile         Profile   { get; set; } = new();
+}
+
+internal sealed class StoredEmail
+{
+    public string Value  { get; set; } = "";
+    public string Domain => Value[(Value.IndexOf('@') + 1)..];
+}
+
+internal class StoredMember
+{
+    public int         Id    { get; set; }
+    public StoredEmail Email { get; set; } = new();
+}
+
+// A snapshot keeps the path and neither the CLR type nor the converter, so it reads the member
+// as the column, as it was scaffolded (#215).
+internal sealed class MemberTheConverterDoesNotStore : IStoredCase
+{
+    public void Refused(ModelBuilder modelBuilder) => modelBuilder.Entity<StoredMember>(b =>
+    {
+        Map(b);
+        b.HasComplexIndex(x => x.Email.Domain, isUnique: true, indexName: "ux_domain");
+    });
+
+    public void Corrected(ModelBuilder modelBuilder) => modelBuilder.Entity<StoredMember>(b =>
+    {
+        Map(b);
+        b.HasComplexIndex(x => x.Email.Value, isUnique: true, indexName: "ux_email");
+    });
+
+    private static void Map(Microsoft.EntityFrameworkCore.Metadata.Builders.EntityTypeBuilder<StoredMember> b)
+    {
+        b.ToTable("members");
+        b.Property(x => x.Email).HasConversion(
+            new Microsoft.EntityFrameworkCore.Storage.ValueConversion.ValueConverter<StoredEmail, string>(e => e.Value, s => new StoredEmail { Value = s }));
+    }
 }
 
 internal sealed class TwoIndexesOneName : IStoredCase

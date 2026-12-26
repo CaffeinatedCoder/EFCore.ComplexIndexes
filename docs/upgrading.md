@@ -526,3 +526,47 @@ offline and locks the table.
 A change that EF Core writes as `ALTER COLUMN` still rebuilds the index, because SQL Server rejects
 it while the index exists (Msg 5074): the type, length, precision, nullability, collation, Unicode
 or fixed length, and a computed column's expression.
+
+## Changed answers in 5.7.0
+
+This changes only a model that names a member of a value object stored through a value converter.
+A model without such a path writes no migration, and the snapshot stays as it is.
+
+### A path through a value converter must name the member it stores
+
+```csharp
+builder.Property(x => x.Email).HasConversion(e => e.Value, v => new(v));
+
+builder.HasComplexIndex(x => x.Email.Value, isUnique: true);    // the column "Email"
+builder.HasComplexIndex(x => x.Email.Domain, isUnique: true);   // fails at migrations add
+```
+
+`x => x.Email.Value` is the column, because `Value` is what the converter stores. Any other member
+now fails at `migrations add` (`InvalidOperationException`), and the message names the member the
+converter stores. Before, every member with the converter's provider type passed. `Email.Domain`,
+a second string, became the column `Email` too, so the unique index above allowed one row per
+address where you declared one row per domain. The migration ran without an error.
+
+The same holds wherever you write such a path: in `HasComplexIndex` and
+`HasComplexCompositeIndex`, in a typed expression or a typed filter, in a `{Email.Domain}`
+placeholder, in `IncludeProperties(…)`, and in an element of `HasExclusionConstraint`.
+
+What you do: name the member the converter stores. To index something computed from the column,
+such as the domain, write the SQL yourself in `HasExpressionIndex("…")`, or map the member to a
+column of its own. When you change the declaration, the next `migrations add` drops the index on
+the whole column and creates the one you declared.
+
+Good to know:
+
+- **A converter that computes what it stores fails too.** With
+  `HasConversion(e => e.Value.ToLower(), …)`, a cast or a method call, no member is the
+  column, and `x => x.Email.Value` fails as well. Name the property itself, `x => x.Email`, to index
+  the column.
+- **Your snapshot still works.** It holds the path and neither the value object nor the converter,
+  so it reads the path as the column, as before. Only your current model is checked.
+- **With `UseComplexIndexes()`, `UseNpgsqlComplexIndexes()` or `UseSqlServerComplexIndexes()`,** an
+  application with such a model also fails in `EnsureCreated()`, `GenerateCreateScript()` and
+  `Migrate()`, whose pending-model-changes check runs the same code.
+- **A database you already migrated keeps the index on the whole column** until you change the
+  declaration. On PostgreSQL, `SELECT indexdef FROM pg_indexes WHERE tablename = '<table>'` shows
+  what each index is built on.
